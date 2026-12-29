@@ -1,0 +1,1 @@
+.dependency-editor{background:var(--paper);flex-direction:column;height:100%;min-height:0;display:flex}.dependency-editor .object-search{background:var(--panel);flex:none}.dependency-editor output{font-variant-numeric:tabular-nums;white-space:nowrap;font-size:12px}
