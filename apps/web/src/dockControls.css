@@ -1,0 +1,39 @@
+.workspace .dock-popup {
+  position:absolute; z-index:12; width:min(232px,100%); max-height:100%;
+  overflow:auto; display:grid; grid-template-columns:1fr 1fr; gap:3px;
+}
+.dock-popup label,.dock-popup [data-side=center] { grid-column:1/-1; }
+.dock-popup label { display:flex; align-items:center; gap:8px; padding:3px 5px 6px; font-size:13px; }
+.dock-popup select { flex:1; }
+.dock-popup [data-side=right] svg { transform:scaleX(-1); }
+.dock-popup [data-side=top] svg { transform:rotate(90deg); }
+.dock-popup [data-side=bottom] svg { transform:rotate(-90deg); }
+.workspace-tabs [role=tab][data-drag] {
+  cursor:grab; user-select:none; touch-action:none;
+}
+.workspace-tabs [role=tab][data-drag]:active { cursor:grabbing; }
+.workspace-tabs [role=tab] span { max-width:200px; }
+.dock-preview {
+  position:absolute; z-index:11; display:grid; place-items:center; pointer-events:none;
+  border:1px solid var(--focus); background:color-mix(in srgb,var(--accent) 17%,transparent);
+  box-shadow:inset var(--edge-x,0px) var(--edge-y,0px) 0 0 var(--focus);
+  border-radius:4px; overflow:hidden; color:var(--ink);
+}
+.dock-preview[data-side=left]   { --edge-x:3px; transform-origin:left; }
+.dock-preview[data-side=right]  { --edge-x:-3px; transform-origin:right; }
+.dock-preview[data-side=top]    { --edge-y:3px; transform-origin:top; }
+.dock-preview[data-side=bottom] { --edge-y:-3px; transform-origin:bottom; }
+.dock-preview span {
+  display:flex; align-items:center; gap:6px; border:1px solid var(--edge); background:var(--panel);
+  font-size:13px; padding:4px 10px; border-radius:4px; box-shadow:var(--shadow);
+}
+.dock-preview[data-side=right] svg { transform:scaleX(-1); }
+.dock-preview[data-side=top] svg { transform:rotate(90deg); }
+.dock-preview[data-side=bottom] svg { transform:rotate(-90deg); }
+@media(prefers-reduced-motion:no-preference) {
+  .dock-preview { animation:dock-reveal .14s cubic-bezier(.18,.74,.32,1); }
+  @keyframes dock-reveal {
+    from { opacity:.18; scale:.94; }
+    to { opacity:1; scale:1; }
+  }
+}

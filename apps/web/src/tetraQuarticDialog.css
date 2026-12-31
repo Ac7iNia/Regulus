@@ -1,0 +1,12 @@
+.tool-window.tetra-quartics { --tool-width:440px; }
+.tetra-quartics .map-body>p { margin:0; line-height:1.55; color:var(--muted); }
+.quartic-points { min-width:0; display:grid; gap:8px; }
+.quartic-points .map-filter { flex-wrap:wrap; }
+.quartic-points .map-filter strong { font-weight:500; font-variant-numeric:tabular-nums; }
+.quartic-points .map-filter input { width:90px; }
+.quartic-points .map-choices { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(92px,100%),1fr)); max-height:min(25dvh,175px); }
+.quartic-points .map-choices label { min-width:0; overflow:hidden; padding:2px 6px; }
+.quartic-points .map-choices .formula { overflow:auto; }
+.quartic-parameter { width:65%; display:flex; gap:6px; }
+.quartic-parameter input { flex:1; width:100%; }
+.quartic-parameter .map-object { width:50%; }

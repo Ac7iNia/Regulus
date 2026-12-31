@@ -1,0 +1,16 @@
+.camera-preview {
+  position:relative; display:flex; flex:none; align-items:center; justify-content:center; gap:4px;
+  font-size:12px; white-space:nowrap; height:28px; padding-inline:6px; border-radius:4px; margin-left:auto;
+}
+.camera-preview:hover { background:var(--hover); }
+.camera-preview:focus-within { outline:2px solid var(--accent); }
+.camera-preview:after { content:""; border:3px solid transparent; border-top-color:currentColor; transform:translateY(2px); }
+.camera-preview select { position:absolute; inset:0; width:100%; height:100%; opacity:0; padding:0; cursor:pointer; }
+.view-corner .camera-preview+.quick-view { margin-left:0; }
+@container(max-width:1090px) {
+  .camera-preview { padding-inline:3px; gap:2px; }
+  .camera-preview span { display:none; }
+}
+@container(max-width:510px) {
+  .view-corner:has(.camera-preview) .quick-view:not(.sheet-options) { display:none; }
+}

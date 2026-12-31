@@ -1,0 +1,48 @@
+.object-categories { display:flex; align-items:center; flex:none; gap:2px; margin-inline:4px; }
+.object-categories .icon-button { outline-offset:-2px; }
+.algebra-browser { display:flex; flex-direction:column; flex:1; min-height:0; }
+.algebra-glyph { display:inline-flex; align-items:center; justify-content:center; flex:none; overflow:visible; pointer-events:none; line-height:1; }
+.algebra-glyph .formula { font-size:inherit; }
+.algebra-object .algebra-glyph { color:var(--accent); }
+.algebra-details .property-row>div { overflow:auto; }
+@container (width < 315px) {
+  .object-categories { margin-inline:0; gap:0; }
+  .object-layout:has(.object-categories) .pane-space { flex-basis:3px; min-width:0; }
+}
+@container (width < 265px) {
+  .object-layout:has(.object-categories) .pane-type span { display:none; }
+  .object-layout:has(.object-categories) .pane-type { min-width:20px; }
+}
+@container (width < 224px) {
+  .object-layout:has(.object-categories) .tree-mode { width:22px; min-width:20px; padding-left:0; }
+  .object-layout:has(.object-categories) .pane-actions button { width:21px; }
+}
+
+.algebra-tree { --member-line:18px; }
+.algebra-tree .card-toggle:has(+ .algebra-map-ends) { flex:0 1 auto; max-width:38%; min-width:40px; }
+.algebra-map-ends { flex:1 1 auto; min-width:0; display:flex; align-items:center; height:100%; padding-left:6px; color:var(--muted); }
+.algebra-map-ends>.formula { flex:none; font-size:14px; }
+.algebra-map-ends button { min-width:0; height:21px; padding:0 4px; color:var(--accent); }
+.algebra-map-ends button .formula { font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.algebra-map-ends button:is(:hover,:focus-visible) { background:var(--field); color:var(--ink); }
+.algebra-tree .tree-folder { --member-line:37px; }
+.algebra-tree .algebra-branch-toggle {
+  flex:none; width:17px; height:21px; margin-right:2px; color:var(--muted);
+}
+.algebra-tree .object-row button.algebra-branch-toggle[aria-expanded=true]:not(:hover) {
+  color:var(--muted); background:transparent;
+}
+.algebra-tree .algebra-branch-toggle[aria-expanded=true] .ui-icon { transform:rotate(90deg); }
+.algebra-tree .algebra-branch-toggle[aria-expanded=true]:disabled { opacity:1; }
+.algebra-tree .algebra-elements { position:relative; }
+.algebra-tree .algebra-elements .object-row { padding-left:calc(var(--member-line) + 14px); }
+.algebra-tree .algebra-elements .object-row::before,
+.algebra-tree .algebra-elements .object-row::after,
+.algebra-tree .tree-folder .algebra-elements:not(:last-child)::after {
+  content:""; pointer-events:none; position:absolute; top:0; left:var(--member-line);
+  background:var(--line); width:1px; height:100%;
+}
+.algebra-tree .tree-folder .algebra-elements:not(:last-child)::after { left:15px; }
+.algebra-tree .object-row:has(+ .algebra-elements:last-child)::before,
+.algebra-tree .algebra-elements .object-row:last-child::before { height:51%; }
+.algebra-tree .algebra-elements .object-row::after { top:50%; width:10px; height:1px; }

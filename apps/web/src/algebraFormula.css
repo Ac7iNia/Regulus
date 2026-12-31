@@ -1,0 +1,53 @@
+.algebra-number,.algebra-source { flex:none; font-size:12px; font-variant-numeric:tabular-nums; }
+.algebra-number { color:var(--muted); min-width:16px; text-align:right; }
+.algebra-source { display:flex; gap:3px; align-items:center; color:var(--accent); }
+.algebra-expression:focus-visible { outline-offset:-2px; }
+.algebra-expression .invalid,.algebra-reference-error { font-size:13px; color:var(--red); }
+.algebra-more { width:26px; height:28px; flex:none; color:var(--muted); }
+.algebra-row:not(:hover,:focus-within) .algebra-more { opacity:0; }
+.algebra-formula-actions.popup {
+  position:fixed; inset:auto; margin:0; width:min(215px,100vw - 12px); overflow:auto;
+  color:var(--ink); animation:none; font-size:13px;
+}
+.algebra-formula-actions::backdrop { background:transparent; }
+.algebra-formula-actions textarea { display:block; width:100%; height:64px; color:var(--ink); background:var(--paper); }
+@container algebra (width < 480px) {
+  .algebra-row { gap:1px; }
+  .algebra-expression { padding-inline:3px; gap:3px; }
+  .algebra-row :is(.algebra-more,.algebra-remove) { width:21px; }
+}
+@media (hover:none) {
+  .algebra-row:not(:hover,:focus-within) :is(.algebra-more,.algebra-remove) { opacity:1; }
+}
+
+.algebra-row.algebra-wrap { flex-wrap:wrap; }
+.algebra-row.algebra-wrap .algebra-evaluation {
+  order:1; flex-basis:100%; max-width:100%; white-space:pre-wrap; overflow-wrap:anywhere;
+  font-family:"KaTeX_Main","Cambria Math",serif; line-height:1.5;
+}
+.algebra-row .stale { color:var(--muted); }
+.algebra-prose { display:flex; align-items:center; padding:8px; gap:6px; }
+.algebra-prose button:first-child { flex:1; min-width:0; text-align:left; justify-content:flex-start; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.75; }
+.algebra-prose button:last-child { color:var(--muted); }
+.algebra-formula-actions.popup { max-height:min(85vh,480px); }
+.algebra-formula-actions label,.algebra-part { display:block; padding:6px; border-top:1px solid var(--edge); }
+.algebra-part div { overflow-wrap:anywhere; color:var(--muted); }
+.algebra-formula-actions select { background:var(--paper); color:var(--ink); border:1px solid var(--edge); }
+.algebra-writing-tools.popup {
+  position:fixed; inset:0; margin:auto; width:min(465px,100vw - 20px); max-height:min(84vh,550px);
+  color:var(--ink); font-size:13px; overflow:auto; padding:12px;
+}
+.algebra-writing-tools.popup[open] { display:flex; flex-direction:column; gap:10px; }
+.algebra-writing-tools::backdrop { background:rgba(0,0,0,.22); }
+.algebra-writing-tools nav,.algebra-choice { display:flex; flex-wrap:wrap; gap:5px; align-items:center; }
+.algebra-writing-tools nav:first-child button:last-child { margin-left:auto; }
+.algebra-writing-tools button,.algebra-part button,.algebra-choice button { padding:6px 4px; }
+.algebra-part button { font-size:12px; }
+.algebra-writing-tools [aria-pressed=true] { background:var(--tint); color:var(--accent); }
+.algebra-writing-tools>div { overflow:auto; }
+.algebra-writing-tools .menu-item { justify-content:space-between; font-size:13px; white-space:normal; text-align:left; width:100%; }
+.algebra-writing-tools :is(input,textarea) { background:var(--paper); color:var(--ink); border:1px solid var(--edge); padding:8px; font:inherit; }
+.algebra-writing-tools textarea { height:140px; }
+.algebra-writing-tools [role=alert],.algebra-formula-actions [role=alert] { color:var(--red); }
+.algebra-writing:has(.algebra-choice) { flex-wrap:wrap; }
+.algebra-choice { flex-basis:100%; order:1; }

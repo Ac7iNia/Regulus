@@ -1,0 +1,52 @@
+.collection-folder { margin-bottom:3px; }
+.collection-folder ~ .no-match { display:none; }
+.collection-folder>summary::-webkit-details-marker { display:none; }
+.collection-row,.collection-member,.collection-picker label { display:flex; align-items:center; gap:3px; min-width:0; }
+.collection-row { height:25px; padding:0 5px 0 28px; font-size:12px; scroll-margin-top:24px; }
+.collection-row:hover,.collection-picker label:hover { background:var(--hover); }
+.collection-row.selected,.collection-picker label[data-checked] { background:var(--tint); box-shadow:inset 2px 0 var(--focus); }
+.collection-row button { flex:none; width:21px; height:22px; color:var(--muted); }
+.collection-row button:first-child,.collection-member button:first-child {
+  min-width:0; flex:1; gap:6px; justify-content:flex-start; color:var(--ink); height:100%; padding:0 3px;
+}
+.collection-row button:first-child .ui-icon { color:var(--accent); flex:none; }
+.collection-row button:first-child:hover { background:transparent; }
+.collection-row button[aria-pressed=mixed] { opacity:.62; }
+.collection-heading,.collection-row button span,.member-kind { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.collection-heading { padding-inline:5px; }
+.collection-properties .name-field { font-size:13px; }
+.collection-properties .name-field span { overflow:hidden; text-overflow:ellipsis; }
+.collection-properties .property-group>[role=group] { margin-top:6px; }
+.collection-member { height:26px; }
+.collection-member .icon-button { width:24px; height:24px; color:var(--muted); flex:none; }
+.member-kind { font-size:12px; color:var(--muted); max-width:55%; margin-left:auto; }
+.collection-member .object-name,.collection-picker .object-name { font-size:14px; }
+.collection-dialog {
+  width:min(408px,94vw); border:1px solid var(--seam); box-shadow:var(--shadow); padding:0; margin:auto;
+  font-size:13px; max-height:94dvh; border-radius:6px; background:var(--panel); color:var(--ink);
+}
+.collection-dialog::backdrop { background:var(--backdrop); }
+.collection-dialog form { display:flex; flex-direction:column; max-height:92dvh; min-width:0; }
+.collection-dialog :is(header,footer,.collection-name,.collection-filter,.collection-filter label) {
+  display:flex; align-items:center; gap:8px; min-width:0; flex:none;
+}
+.collection-dialog header { background:var(--bar); border-bottom:1px solid var(--seam); padding:5px 7px 5px 14px; }
+.collection-dialog header button { margin-left:auto; }
+.collection-dialog .collection-name { padding:13px 14px 10px; }
+.collection-name input,.collection-dialog .collection-filter label {
+  background:var(--field); height:30px; padding:4px 8px; border:1px solid var(--edge); border-radius:4px; flex:1; min-width:0;
+}
+.collection-dialog .collection-filter { padding:0 14px 8px; }
+.collection-dialog .collection-filter input { flex:1; min-width:0; padding:0; background:transparent; border:none; color:inherit; }
+.collection-dialog .collection-filter input:focus-visible { outline:none; }
+.collection-dialog .collection-filter label:focus-within,.collection-name input:focus { border-color:var(--focus); }
+.collection-dialog .collection-filter button,.collection-dialog footer button { padding:4px 10px; border-radius:4px; min-height:28px; }
+.collection-dialog .collection-filter button[aria-pressed=true] { background:var(--tint); color:var(--accent); }
+.collection-picker { height:min(316px,42dvh); overflow:auto; border-block:1px solid var(--seam); background:var(--paper); }
+.collection-picker label { height:28px; padding:0 16px; gap:9px; cursor:pointer; }
+.collection-picker label input { margin:0; }
+.collection-dialog [role=alert] { padding:7px 14px 0; color:var(--red); }
+.collection-dialog footer { justify-content:flex-end; padding:10px 14px; }
+.collection-dialog footer button:first-child:nth-last-child(3) { margin-right:auto; }
+.collection-dialog footer .apply-button { background:var(--tint); color:var(--ink); width:auto; margin:0; }
+.collection-dialog footer .apply-button:hover { background:var(--hover); }

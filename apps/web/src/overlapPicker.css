@@ -1,0 +1,10 @@
+.overlap-picker {
+  position:fixed; inset:auto; margin:0; padding:4px; width:max-content; min-width:min(205px,90vw); max-width:min(350px,95vw);
+  max-height:min(360px,70vh); border:1px solid var(--line); border-radius:7px; color:var(--ink); background:var(--paper);
+  box-shadow:0 6px 24px #0003;
+}
+.overlap-picker::backdrop { background:transparent; }
+.overlap-picker button { display:flex; width:100%; min-height:32px; padding:5px 9px; justify-content:space-between; gap:18px; }
+.overlap-picker button:focus { background:var(--hover); }
+.overlap-picker button>span { overflow:hidden; text-overflow:ellipsis; }
+.overlap-picker button>span:last-child { color:var(--text); font-size:12px; }

@@ -1,0 +1,11 @@
+.sphere-space-header .line-mode { width:106px; }
+.sphere-slice { display:flex; align-items:center; gap:4px; }
+.sphere-slice input { width:72px; height:24px; }
+.sphere-key {
+  display:grid; gap:3px; justify-items:end; color:var(--canvas-ink); pointer-events:none;
+  position:absolute; right:50px; top:calc(10px + var(--prompt-clearance,0px));
+  padding:4px 7px; border-radius:4px; background:var(--canvas-control); font-size:14px;
+}
+@container line-stage (max-width:400px) {
+  .sphere-key > :nth-child(2) { display:none; }
+}

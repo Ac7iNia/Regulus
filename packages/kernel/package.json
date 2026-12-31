@@ -1,0 +1,8 @@
+{
+  "name": "@projective3d/kernel",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": "./src/client.ts",
+  "dependencies": { "@projective3d/contracts": "0.1.0" }
+}

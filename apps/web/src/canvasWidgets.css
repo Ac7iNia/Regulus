@@ -1,0 +1,34 @@
+.canvas-widgets {
+  position:absolute; inset:calc(var(--view-head) + 10px + var(--prompt-clearance,0px)) min(92px,18%) 10px var(--toolbar-avoid-left,10px);
+  display:flex; flex-flow:column wrap-reverse; align-items:flex-end; align-content:flex-start; gap:6px;
+  pointer-events:none; overflow:hidden; color:var(--canvas-ink);
+}
+.canvas-widget-slot { flex:none; width:min(172px,100%); --card-height:34px; height:var(--card-height); }
+.canvas-widget-slot[data-kind=pad] { --card-height:154px; }
+.canvas-widget {
+  display:flex; gap:4px; align-items:center; width:min(172px,100%); height:var(--card-height);
+  padding:0 10px 0 3px; color:inherit; background:var(--canvas-control); font-size:13px;
+  border:1px solid transparent; border-radius:5px; user-select:none; pointer-events:auto;
+}
+.canvas-widget:is(:hover,:focus-within) { border-color:var(--canvas-edge); }
+.canvas-widget[data-moving] { z-index:2; background:var(--canvas-tint); }
+.canvas-widget label { display:flex; align-items:center; flex:1; min-width:0; gap:7px; cursor:pointer; height:100%; }
+.canvas-widget input { margin:0; accent-color:var(--point-ink); }
+.canvas-widget .widget-grip { height:100%; flex:none; cursor:grab; touch-action:none; padding:3px; }
+.widget-grip i {
+  display:block; width:8px; height:16px; color:var(--canvas-muted);
+  background:radial-gradient(circle,currentColor 1px,transparent 1.3px) 0 0 / 4px 4px;
+}
+.canvas-widget span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.widget-pad { flex:1; min-width:0; padding:6px 3px 12px; }
+.widget-pad span { margin-bottom:7px; text-align:center; }
+.widget-pad button,.widget-pad button:not(:disabled):hover {
+  position:relative; display:block; touch-action:none; padding:0; width:100%; height:109px;
+  border:1px solid var(--canvas-edge); border-radius:3px; cursor:crosshair;
+  background:linear-gradient(var(--canvas-edge) 1px, transparent 1px) center/100% 25%,
+    linear-gradient(90deg,var(--canvas-edge) 1px, transparent 1px) center/25% 100%;
+}
+.widget-pad i {
+  position:absolute; width:11px; height:11px; pointer-events:none; transform:translate(-50%,-50%);
+  border-radius:50%; background:var(--point-ink); box-shadow:0 0 0 2px var(--canvas-control);
+}

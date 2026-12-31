@@ -1,0 +1,14 @@
+.algebra-templates { overflow-wrap:anywhere; }
+.algebra-templates fieldset { min-width:0; border:1px solid var(--edge); margin:0; padding:6px; }
+.algebra-templates legend { color:var(--muted); }
+.algebra-templates fieldset label { grid-template-columns:auto minmax(0,1fr); align-items:center; padding-block:3px; }
+.algebra-templates fieldset input[type=checkbox] { width:15px; margin:0; }
+.algebra-templates input:not([type=checkbox]),.template-changes,.algebra-templates fieldset span {
+  font:15px/1.4 "Cambria Math",Cambria,serif;
+}
+.template-changes>div { padding:5px 0; border-bottom:1px solid var(--edge); }
+.template-changes :is(del,ins) { display:block; }
+.template-changes del { color:var(--red); }
+.template-changes ins { color:var(--success); }
+.template-detach { display:flex; gap:6px; flex-wrap:wrap; }
+.template-detach>span { width:100%; }

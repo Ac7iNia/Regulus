@@ -1,0 +1,11 @@
+.grid-snap { position:relative; display:inline-flex; align-items:center; justify-content:center; width:32px; height:28px; border-radius:4px; color:inherit; gap:2px; }
+.grid-snap:after { content:""; border:3px solid transparent; border-top-color:currentColor; transform:translateY(2px); }
+.grid-snap:not(.none),.grid-snap:hover { background:color-mix(in srgb,currentColor 14%,transparent); }
+.grid-snap:focus-within { outline:2px solid var(--accent); }
+.grid-snap select { position:absolute; inset:0; width:100%; height:100%; opacity:0; padding:0; cursor:pointer; }
+.sheet-grid.major { stroke-width:2; }
+@container(max-width:545px) {
+  /* Only the camera strip has the optional axes and line-gap controls. */
+  .view-corner .camera-preview+.quick-view>.icon-button:is(:first-child,:nth-last-child(2)) { display:none; }
+  .grid-snap {width:25px;}
+}

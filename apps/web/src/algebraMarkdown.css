@@ -1,0 +1,8 @@
+.algebra-markdown {
+  width:100%; min-width:0; text-align:left; color:var(--ink); line-height:1.65;
+}
+.algebra-markdown pre {
+  margin:.5em 0; padding:8px 12px; border-radius:5px; background:var(--field);
+  white-space:pre; overflow-x:auto; font:13px/1.6 Consolas,monospace;
+}
+:root[data-shell=dark] .algebra-markdown .page-text-image img { filter:invert(1); }

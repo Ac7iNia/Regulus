@@ -1,0 +1,21 @@
+.member-switch {
+  display:flex; gap:2px; padding:3px; border-radius:3px; background:var(--paper); margin:0 0 4px;
+}
+.member-switch button {
+  flex:1; min-width:0; min-height:26px; padding:3px 4px; font-size:12px; border-radius:3px; color:var(--muted); white-space:nowrap;
+}
+.member-switch button[aria-pressed=true] {
+  background:var(--panel); color:var(--pressed); box-shadow:0 1px 3px #23235a20;
+}
+.part-members { display:flex; align-items:center; gap:2px; }
+.part-members>.icon-button { flex:none; width:24px; height:24px; color:var(--muted); }
+.member-chips { flex:1; min-width:0; display:flex; flex-wrap:wrap; gap:3px; }
+.member-chips button {
+  font:italic 13px/1.2 Cambria,Georgia,serif; max-width:100%; min-height:22px; background:var(--field); border-radius:3px;
+  padding:1px 5px; overflow:hidden;
+}
+.member-chips button[data-muted] { opacity:.56; }
+.member-chips .formula { font-size:1em; overflow:hidden; text-overflow:ellipsis; }
+.color-entry[data-mixed] input[type=color] { opacity:.5; }
+.color-entry[data-mixed] input::placeholder { color:var(--muted); }
+.style-controls output { white-space:nowrap; }

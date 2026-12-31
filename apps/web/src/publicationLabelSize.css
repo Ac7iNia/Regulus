@@ -1,0 +1,12 @@
+.paper-label-size { grid-column:1/-1; min-width:0; }
+.paper-label-size summary { cursor:pointer; color:var(--accent); padding-block:5px; }
+.paper-label-fields { display:grid; gap:7px; font-size:13px; padding:10px; border-radius:5px; background:var(--paper); border:1px solid var(--edge); }
+.paper-label-fields>div { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+.paper-label-fields output { font-variant-numeric:tabular-nums; overflow-wrap:anywhere; text-align:right; }
+.publication-options .paper-label-fields input[type=number] { width:min(42%,8em); min-width:0; }
+.paper-label-fields .insert-estimate { padding-bottom:7px; margin-bottom:2px; border-bottom:1px solid var(--edge); }
+.paper-label-fields :is(.insert-estimate,.export-required) output { font-weight:600; }
+.paper-label-fields [role=status] { color:var(--red); font-size:12px; }
+.publication-options .paper-label-fields button { min-height:30px; padding:5px 8px; background:var(--tint); color:var(--accent); }
+.publication-options .paper-label-fields button:enabled:hover { background:var(--hover); }
+.publication-options .paper-label-fields button:disabled { background:var(--field); color:var(--muted); cursor:default; }

@@ -1,0 +1,40 @@
+.camera-folder>summary::-webkit-details-marker { display:none; }
+.camera-folder .object-name { font:inherit; }
+.camera-folder~.no-match { display:none; }
+.camera-folder .camera-reveal { height:23px; width:23px; padding:3px; color:var(--muted); }
+.camera-folder .camera-reveal.closed { color:var(--accent); }
+.camera-properties .field-label { min-width:0; gap:6px; }
+.camera-properties :is(select,input:not([type=range],[type=checkbox])) {
+  border-radius:4px; min-width:0; padding:5px 6px; background-color:var(--field); color:var(--text); font-variant-numeric:tabular-nums;
+}
+.camera-properties select { max-width:72%; padding-right:23px; }
+.camera-properties input:not([type=range],[type=checkbox]) { width:70%; }
+.camera-properties :is([type=range],[type=checkbox]) { min-width:0; accent-color:var(--accent); }
+.camera-properties [type=range] { flex:1; width:34%; }
+.camera-vec { display:grid; grid-template-columns:35px repeat(3,minmax(0,1fr)); align-items:center; gap:4px; margin:6px 0; }
+.camera-properties .camera-vec input:not([type=range],[type=checkbox]) { width:100%; }
+.camera-buttons,.camera-delete { display:flex; gap:5px; align-items:center; }
+.camera-buttons button,.camera-delete button,.camera-properties .card-link { flex:1; font-size:13px; background:var(--field); padding:6px; }
+.camera-delete { padding:7px; flex-wrap:wrap; border-bottom:1px solid var(--seam); color:var(--red); }
+.camera-delete button { white-space:nowrap; flex:none; }
+.camera-properties fieldset { border:0; margin:0; padding:4px 0; min-width:0; }
+.camera-properties output { font-variant-numeric:tabular-nums; min-width:38px; text-align:right; }
+.camera-properties [role=alert] { color:var(--red); }
+.camera-skies { display:grid; gap:4px; grid-template-columns:repeat(4,minmax(0,1fr)); margin-bottom:9px; }
+.camera-skies button { display:block; border:1px solid transparent; border-radius:4px; padding:4px 2px; font-size:12px; }
+.camera-skies button[aria-pressed=true] { border-color:var(--accent); background:var(--tint); color:var(--accent); }
+.camera-skies span { display:block; height:24px; margin:0 1px 3px; border-radius:2px; background:linear-gradient(#8493a2,#f8fcff 62%,#b4b9b9); }
+.camera-skies [data-sky=night] span { background:linear-gradient(#11172b,#1c3650 60%,#3b6c70); }
+.camera-skies [data-sky=sunset] span { background:linear-gradient(#6c418e,#dd7589 62%,#ffc67f); }
+.camera-skies [data-sky=daylight] span { background:linear-gradient(#65acec,#cfe8ff 69%,#f7efcd); }
+.camera-projection { position:absolute; inset:0; width:100%; height:100%; fill:none; pointer-events:none; stroke:var(--canvas-muted); stroke-linejoin:round; stroke-width:1.45; }
+.camera-projection[data-selected=true] { stroke:var(--point-ink); stroke-width:2; }
+.camera-projection path:first-child { stroke-dasharray:5 5; stroke-width:1; opacity:.7; }
+.geometry-labels .camera-marker {
+  position:absolute; top:0; left:0; pointer-events:auto; padding:3px 7px; border-radius:4px; font-size:12px; max-width:120px;
+  color:var(--canvas-ink); border:1px solid var(--canvas-edge); background:var(--canvas-control);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.camera-marker::before { content:''; display:inline-block; margin:0 6px 0 0; height:8px; width:12px; border:1.4px solid; border-radius:2px; background:radial-gradient(circle,currentColor 2px,transparent 2.5px); }
+.geometry-labels .camera-marker:is(:hover,[aria-pressed=true]) { color:var(--point-ink); background:var(--canvas-tint); border-color:currentColor; }
+.geometry-labels .camera-marker[data-edge=true] { border-style:dashed; }

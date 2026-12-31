@@ -1,0 +1,24 @@
+:is(.view-corner,.view-actions) .local-visibility[data-filtered] { color:var(--accent); }
+.workspace[data-dock=right] .view-corner>.icon-button.local-visibility svg { transform:none; }
+.popup.local-visibility-menu {
+  position:fixed; z-index:55; width:min(218px,calc(100vw - 12px)); padding:4px; animation:none;
+  overflow:auto; overscroll-behavior:contain;
+}
+.local-visibility-menu .object-name { overflow:hidden; text-overflow:ellipsis; }
+.local-visibility-menu .global-hidden { margin-left:auto; color:var(--muted); font-size:12px; flex:none; }
+.local-visibility-menu button:focus-visible { outline-offset:-2px; }
+@container(max-width:430px){
+  /* A split camera must keep its projection switch even at 360 px. */
+  .view-corner:has(.local-visibility):has(.pane-actions):not(:has(.selection-toolbar)) .projection-picker { display:flex; }
+  .view-corner:has(.local-visibility):has(.pane-actions) .quick-view:not(.sheet-options) { gap:0; }
+}
+@container(max-width:405px){
+  .view-corner:has(.local-visibility):has(.pane-actions) .selection-toolbar {
+    position:absolute; top:var(--view-head); right:4px; border:1px solid var(--edge);
+  }
+  .view-corner:has(.local-visibility):has(.selection-toolbar) .pane-actions { margin-left:auto; }
+}
+@container(max-width:390px){
+  .view-corner:has(.local-visibility):has(.pane-actions) .quick-view:not(.sheet-options) { display:none; }
+  .view-corner:has(.local-visibility) .pane-actions { margin-left:auto; }
+}

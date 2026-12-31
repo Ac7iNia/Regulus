@@ -1,0 +1,15 @@
+node_modules/
+dist/
+release/
+target/
+.vite/
+*.local
+*.log
+artifacts/
+packages/kernel/generated/
+.local/
+/docs/
+/reports/
+/tests/
+/AGENTS.md
+/GEMINI.md

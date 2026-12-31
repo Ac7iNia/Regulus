@@ -1,0 +1,44 @@
+.triangle-modal { position:fixed; inset:0; z-index:110; display:grid; place-items:center; background:var(--backdrop); }
+.triangle-dialog { width:min(360px,94vw); max-height:94dvh;
+  translate:clamp(50% - 50vw,var(--dialog-x,0px),50vw - 50%) clamp(50% - 50dvh,var(--dialog-y,0px),50dvh - 50%);
+  animation:drop .18s var(--ease); display:flex; flex-direction:column; overflow:hidden; }
+.triangle-dialog header { cursor:grab; user-select:none; touch-action:none; }
+.triangle-dialog header:active { cursor:grabbing; }
+.triangle-dialog label { display:flex; align-items:center; gap:14px; flex:none; }
+.triangle-dialog label>input,.triangle-dialog label>div { flex:1; min-width:0; }
+.triangle-dialog label>input { background:var(--field); border:1px solid var(--edge); padding:7px 10px; border-radius:3px; font-size:14px; }
+.triangle-list { display:flex; flex-direction:column; gap:2px; overflow:auto; min-height:66px; }
+.triangle-list button { display:grid; grid-template-columns:64px 1fr 18px; gap:3px 8px; padding:7px 10px; text-align:left; align-items:center; }
+.triangle-list button>span { font:italic 16px Cambria,serif; color:var(--accent); }
+.triangle-dialog footer [role=status] { color:var(--red); flex:1; }
+
+.triangle-dialog.triangle-catalog { width:min(450px,94vw); max-height:min(78dvh,630px); }
+.triangle-dialog.triangle-features { width:min(550px,94vw); }
+.triangle-dialog .triangle-choices { display:flex; flex:auto; min-height:0; gap:14px; }
+.triangle-options { display:flex; flex:1; flex-direction:column; min-width:0; gap:10px; }
+.triangle-choices [role=tablist] { display:flex; flex-direction:column; gap:4px; flex:none; border-right:1px solid var(--edge); padding-right:10px; }
+.triangle-choices [role=tab] { min-width:62px; padding:9px 12px; border-left:3px solid transparent; font-size:14px; border-radius:3px; }
+.triangle-choices [role=tab][aria-selected=true] { background:var(--tint); border-color:var(--accent); color:var(--accent); }
+.triangle-catalog .triangle-list .named-feature { grid-template-columns:minmax(0,1fr) 18px; }
+.triangle-features .triangle-detail { min-height:82px; }
+.triangle-catalog .triangle-list { flex:1 1 320px; overscroll-behavior:contain; scrollbar-gutter:stable; border-block:1px solid var(--edge); padding:5px 0; }
+.feature-row { display:flex; align-items:center; gap:6px; }
+.feature-row input { flex:none; margin:0 3px; accent-color:var(--accent); cursor:pointer; }
+.triangle-catalog .triangle-list button { flex:1; min-width:0; padding:6px 9px; border-radius:3px; }
+.triangle-catalog .triangle-list button[aria-selected=true] { background:var(--tint); color:var(--accent); }
+.triangle-catalog .triangle-list b { font-size:14px; line-height:1.35; font-weight:500; overflow-wrap:anywhere; white-space:normal; }
+.triangle-detail { font-size:13px; line-height:1.55; overflow:auto; flex:0 0 auto; max-height:min(145px,21dvh); padding:1px 5px; }
+.triangle-detail strong { display:block; margin-bottom:3px; }
+.triangle-detail a { display:inline-block; margin-top:4px; color:var(--accent); text-decoration:none; }
+.triangle-detail a:hover { text-decoration:underline; }
+@media(max-height:580px){
+  .triangle-dialog.triangle-catalog { max-height:95dvh; }
+  .triangle-features .triangle-detail { min-height:0; }
+}
+@media(max-width:480px){
+  .triangle-dialog .triangle-choices,.triangle-choices .triangle-options label { gap:7px; }
+  .triangle-choices [role=tablist] { padding-right:5px; }
+  .triangle-choices [role=tab] { min-width:40px; padding:9px 4px; }
+  .triangle-choices .triangle-list button { grid-template-columns:52px minmax(0,1fr) 16px; padding:6px 4px; column-gap:4px; }
+}
+.tetra-features .triangle-list { flex:0 1 280px; min-height:38px; }

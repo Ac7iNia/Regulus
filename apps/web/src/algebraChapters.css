@@ -1,0 +1,21 @@
+.algebra-chapter-dialog input {
+  width:100%; padding:7px; margin:14px 0; border:1px solid var(--edge); border-radius:3px; background:var(--field);
+}
+.algebra-chapter-dialog footer { display:flex; justify-content:flex-end; gap:8px; }
+.algebra-chapter-dialog footer button { padding:6px 15px; }
+.algebra-chapter {
+  display:flex; align-items:center; flex:none; gap:3px; padding:10px 0 5px; border-bottom:1px solid var(--edge);
+}
+.algebra-chapter [role=heading] { flex:1; min-width:0; }
+.algebra-chapter [role=heading] button {
+  justify-content:start; width:100%; padding:6px; color:var(--ink); font-size:17px; font-weight:600; text-align:left;
+}
+.algebra-chapter [role=heading] span { overflow-wrap:anywhere; white-space:normal; }
+.algebra-chapter[data-level="2"] [role=heading] button { font-size:15px; padding-left:20px; }
+.algebra-chapter[data-level="3"] [role=heading] button { font-size:14px; padding-left:34px; }
+.algebra-chapter>button,.algebra-session button { width:26px; height:26px; flex:none; color:var(--muted); }
+.algebra-chapter:not(:hover,:focus-within)>button { opacity:0; }
+.algebra-paper .algebra-session {
+  display:flex; align-items:center; gap:2px; position:sticky; bottom:0; background:var(--panel);
+  padding:3px; margin-bottom:-6px; border-radius:3px; max-width:100%;
+}

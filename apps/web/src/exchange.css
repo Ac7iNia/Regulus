@@ -1,0 +1,46 @@
+.exchange-dialog {
+  width:min(690px,94vw); max-height:92dvh; margin:auto; padding:0;
+  border:1px solid var(--seam); border-radius:7px; background:var(--panel);
+  color:var(--ink); box-shadow:var(--shadow); font-size:13px;
+}
+.exchange-dialog[open] { display:flex; flex-direction:column; overflow:hidden; }
+.exchange-dialog::backdrop { background:var(--backdrop); }
+.exchange-dialog :is(header,footer) {
+  display:flex; gap:10px; align-items:center; flex:none;
+  background:var(--bar); padding:7px 10px 7px 16px;
+}
+.exchange-dialog header { justify-content:space-between; border-bottom:1px solid var(--seam); }
+.exchange-dialog footer { justify-content:flex-end; flex-wrap:wrap; border-top:1px solid var(--seam); padding:10px 16px; }
+.exchange-dialog footer button { min-height:30px; min-width:64px; padding:0 14px; border-radius:4px; }
+.exchange-dialog footer button:first-child { border:1px solid var(--edge); }
+.exchange-dialog footer button:first-child:hover { background:var(--hover); }
+.exchange-body { padding:16px; overflow:auto; overscroll-behavior:contain; overflow-wrap:anywhere; }
+.exchange-body :is(textarea,code) { font:13px/1.55 Consolas,monospace; }
+.exchange-body textarea {
+  display:block; margin-top:7px; resize:vertical; width:100%; height:clamp(90px,18dvh,180px);
+  max-height:40dvh; padding:9px 11px; background:var(--field); color:inherit;
+  border:1px solid var(--edge); border-radius:4px;
+}
+.exchange-body textarea:focus { border-color:var(--focus); }
+.exchange-frame { display:flex; align-items:center; gap:8px; color:var(--muted); margin-top:12px; }
+.exchange-frame code,.exchange-tools { margin-left:auto; }
+.exchange-items { width:100%; text-align:left; border-collapse:collapse; margin-top:12px; }
+.exchange-items :is(th,td) { padding:8px 10px; border-bottom:1px solid var(--seam); }
+.exchange-items th { background:var(--bar); font-weight:500; }
+.exchange-items td:not(:last-child,.ggb-select) { width:15%; }
+.exchange-items td span { color:var(--muted); }
+.exchange-issues { margin-top:16px; background:var(--bar); padding:10px 12px; border-radius:4px; }
+.exchange-issues ul { color:var(--muted); line-height:1.6; margin:5px 0 0; padding-left:18px; }
+.ggb-issues { max-height:26dvh; overflow:auto; }
+.ggb-issues div + strong { display:block; margin-top:8px; }
+.ggb-mode { display:flex; gap:4px; align-items:center; flex-wrap:wrap; margin-top:12px; }
+.ggb-mode button,.ggb-copy { min-height:28px; padding:4px 9px; border-radius:4px; }
+.ggb-mode button:hover,.ggb-copy:hover { background:var(--hover); }
+.ggb-mode button[aria-pressed=true] { color:var(--accent); background:var(--tint); }
+.ggb-copy { display:inline-flex; align-items:center; gap:5px; float:right; color:var(--accent); }
+.exchange-body > [role=status] { margin-top:12px; color:var(--muted); }
+.exchange-items .ggb-select { width:36px; text-align:center; }
+.ggb-select input { width:15px; height:15px; margin:0; vertical-align:middle; accent-color:var(--accent); }
+.ggb-required { display:block; margin-top:3px; font-size:12px; }
+.exchange-error { color:var(--red); overflow-wrap:anywhere; }
+.exchange-dialog .exchange-error { padding:8px 16px; }

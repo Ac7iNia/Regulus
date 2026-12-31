@@ -1,0 +1,10 @@
+.plane-projection-tools { inset:0; }
+/* Selecting an object in another pane must not move this sheet's window. */
+.plane-projection { --rail-space:0px; }
+.plane-sheet:has(.tool-overlay[data-columns="2"]) .plane-projection { --rail-space:38px; }
+.plane-pair-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px 14px; }
+.plane-pair-fields .map-field { display:grid; grid-template-columns:46px minmax(0,1fr); gap:4px; }
+.plane-pair-fields .map-object { width:100%; }
+@container (width <= 400px) {
+  .plane-pair-fields .map-field { grid-template-columns:minmax(0,1fr); }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "@projective3d/web",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "dependencies": {
+    "@projective3d/library": "0.1.0",
+    "@projective3d/basic": "0.1.0",
+    "@projective3d/document": "0.1.0",
+    "@projective3d/graph": "0.1.0",
+    "@projective3d/kernel": "0.1.0",
+    "@projective3d/contracts": "0.1.0",
+    "@projective3d/render": "0.1.0"
+  }
+}

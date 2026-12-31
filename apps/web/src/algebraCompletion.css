@@ -1,0 +1,6 @@
+.algebra-completion { position:fixed; z-index:40; }
+.algebra-completion .command-popup { position:static; color:var(--ink); }
+.algebra-completion .command-menu { container:command-menu / inline-size; }
+.algebra-completion :is(.command-list,.command-categories) { max-height:var(--command-list-height); }
+.algebra-completion .command-list button { padding:6px 8px; white-space:normal; }
+.algebra-completion .command-hints { font-size:13px; max-height:min(var(--command-list-height),155px); overflow:auto; }

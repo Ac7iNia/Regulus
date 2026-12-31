@@ -1,0 +1,1 @@
+{"name":"@projective3d/library","private":true,"version":"0.1.0","type":"module","exports":"./src/index.ts","dependencies":{"@projective3d/contracts":"0.1.0"}}

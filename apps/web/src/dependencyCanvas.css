@@ -1,0 +1,49 @@
+.dependency-canvas {
+  --dependency-stroke:color-mix(in srgb,var(--muted) 66%,var(--line));
+  position:relative; isolation:isolate; min-height:0; min-width:0; flex:1;
+  display:flex; flex-direction:column; overflow:hidden; background:var(--paper);
+}
+.dependency-surface {
+  position:relative; flex:1; min-height:0; overflow:clip; user-select:none; touch-action:none;
+  background-image:radial-gradient(circle,color-mix(in srgb,var(--line) 52%,transparent) .8px,transparent 1px);
+  background-size:18px 18px;
+}
+.dependency-surface:focus-visible { outline-offset:-2px; }
+.dependency-surface[data-panning],.dependency-surface[data-panning] * { cursor:grabbing; }
+.dependency-surface>p { position:absolute; inset:0; display:grid; place-content:center; color:var(--muted); font-size:13px; }
+.dependency-plane { position:absolute; top:0; left:0; transform-origin:0 0; }
+.dependency-plane>svg { display:block; overflow:visible; pointer-events:none; }
+.dependency-edge { fill:none; stroke:var(--dependency-stroke); stroke-width:1.6; }
+.dependency-head { fill:var(--dependency-stroke); }
+.dependency-edge.selected { stroke:var(--focus); stroke-width:2; }
+.dependency-head.selected { fill:var(--focus); }
+.dependency-node {
+  position:absolute; padding-inline:6px; background:var(--panel); border:1px solid var(--line);
+  border-radius:6px; gap:6px; box-shadow:0 1px 2px #0001;
+}
+.dependency-node .object-glyph { width:18px; height:18px; }
+.dependency-node .object-name { font-size:17px; }
+button.dependency-node:disabled { opacity:1; }
+button.dependency-node:not(:disabled):hover,.dependency-node:focus-visible { border-color:var(--focus); }
+button.dependency-node[aria-pressed=true] {
+  color:var(--pressed); background:var(--tint); border-color:var(--focus);
+  box-shadow:0 0 0 2px color-mix(in srgb,var(--focus) 22%,transparent);
+}
+.dependency-navigation {
+  position:absolute; right:10px; bottom:10px; display:flex; gap:2px; align-items:center;
+  background:var(--panel); border:1px solid var(--edge); border-radius:5px; padding:2px; box-shadow:0 1px 3px #0001;
+}
+.dependency-navigation button { height:26px; width:28px; color:var(--text); }
+.dependency-canvas[data-compact] { flex:none; border:1px solid var(--edge); border-radius:4px; margin-block:5px; }
+.dependency-canvas[data-compact] .dependency-surface { flex:none; }
+.dependency-canvas[data-compact] .dependency-navigation {
+  position:static; border:0; border-top:1px solid var(--edge); border-radius:0; background:var(--bar);
+}
+.dependency-canvas[data-compact] .dependency-navigation button { height:22px; width:23px; }
+.dependency-canvas[data-compact] .dependency-navigation .dependency-open {
+  gap:4px; width:auto; margin-left:auto; padding-inline:5px; color:var(--pressed); font-size:12px;
+}
+.dependency-canvas[data-dense] .dependency-node { border-radius:4px; gap:3px; padding-inline:4px; }
+.dependency-canvas[data-dense] .object-glyph { width:15px; height:15px; }
+.dependency-canvas[data-dense] .object-name { font-size:15px; }
+.dependency-canvas[data-dense] .dependency-edge { stroke-width:1.5; }

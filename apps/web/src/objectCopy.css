@@ -1,0 +1,14 @@
+.object-copy {
+  background:var(--paper);
+  border:1px solid var(--edge);
+  border-radius:3px;
+  padding:4px;
+  margin-bottom:9px;
+}
+.object-copy-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px; }
+.object-copy-row button { min-height:30px; padding:4px 7px; font-size:12px; }
+.object-copy-row button:first-child { justify-content:flex-start; white-space:normal; text-align:left; }
+.object-copy-row button:last-child { color:var(--pressed); }
+.object-copy-row button:hover { background:var(--panel); }
+.object-copy label { display:block; padding:5px; font-size:12px; }
+.object-copy textarea { display:block; width:100%; min-height:72px; margin-top:5px; resize:vertical; }

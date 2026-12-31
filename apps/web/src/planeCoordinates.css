@@ -1,0 +1,18 @@
+.popup.plane-coordinates {
+  position:fixed; z-index:55; animation:none; overflow:auto; overscroll-behavior:contain;
+  display:flex; flex-direction:column; gap:7px; width:min(264px,calc(100vw - 12px)); padding:10px 12px;
+  font-size:13px; font-variant-numeric:tabular-nums;
+}
+.plane-coordinates>* { flex:none; }
+.plane-coordinates .local-frame-title { display:flex; justify-content:space-between; align-items:center; }
+.plane-coordinates>label { display:grid; grid-template-columns:76px minmax(0,1fr); align-items:center; }
+.plane-coordinates :is(input,select) { width:100%; min-width:0; padding:4px 6px; }
+.plane-coordinates :is(output,[role=status]) { overflow-wrap:anywhere; user-select:text; }
+.plane-coordinates [role=status] { color:var(--muted); }
+.plane-coordinates output { padding:6px 8px; background:var(--tint); border-radius:5px; }
+.plane-coordinates :is(button,hr) { margin:0; }
+.plane-coordinates button { gap:4px; height:26px; padding:0 6px; }
+.plane-coordinates form { display:grid; gap:8px; }
+.plane-coordinates button[type=submit] { color:var(--accent); background:var(--tint); }
+.local-coordinate-inputs { display:grid; grid-auto-columns:minmax(0,1fr); grid-auto-flow:column; gap:10px; }
+.local-coordinate-inputs label { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px; align-items:center; }

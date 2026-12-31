@@ -1,0 +1,13 @@
+.workspace-history { width:min(396px,94vw); max-height:90dvh; margin:auto; padding:0; border:1px solid var(--seam); border-radius:4px; background:var(--panel); color:var(--ink); box-shadow:var(--shadow); }
+.workspace-history::backdrop { background:var(--backdrop); }
+.workspace-history header,.workspace-history footer { display:flex; align-items:center; gap:10px; }
+.workspace-history header { justify-content:space-between; font-size:13px; padding:4px 6px 4px 13px; background:var(--bar); border-bottom:1px solid var(--seam); }
+.workspace-history :is(form,section) { display:flex; flex-direction:column; gap:10px; padding:14px; font-size:13px; }
+.workspace-history p { margin:0 0 5px; line-height:1.6; overflow-wrap:anywhere; }
+.workspace-history label { display:grid; grid-template-columns:1fr 84px minmax(54px,auto); gap:10px; align-items:center; font-variant-numeric:tabular-nums; }
+.workspace-history label span { color:var(--muted); }
+.workspace-history input { width:100%; padding:6px; }
+.workspace-history [role=alert] { color:var(--red); }
+.workspace-history ul { max-height:28dvh; overflow:auto; font-family:monospace; font-size:13px; padding-left:20px; overflow-wrap:anywhere; }
+.workspace-history footer { justify-content:flex-end; margin-top:6px; }
+.workspace-history footer button { padding:8px 14px; gap:6px; }

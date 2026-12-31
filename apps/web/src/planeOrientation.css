@@ -1,0 +1,61 @@
+.plane-orientation {
+  position:absolute; top:6px; right:8px; display:grid; justify-items:center;
+  color:var(--canvas-ink); font-size:12px; font-variant-numeric:tabular-nums;
+}
+.plane-dial { position:relative; width:72px; aspect-ratio:1; display:grid; place-items:center; }
+.plane-ring {
+  position:absolute; inset:0; border-radius:50%; cursor:grab; touch-action:none;
+  background:color-mix(in srgb,var(--canvas-control) 65%,transparent);
+}
+.plane-ring:active { cursor:grabbing; }
+.plane-ring[aria-disabled=true] { cursor:default; }
+.sheet-surface>svg[data-rotating] { cursor:grab; }
+.sheet-surface>svg[data-rotating] [data-object] { pointer-events:none; }
+.sheet-surface>svg[data-navigate="turn"] { cursor:grabbing; }
+.plane-ring svg { display:block; width:100%; pointer-events:none; }
+.sheet-surface .plane-orientation button {
+  color:var(--canvas-ink); background:var(--canvas-control); border-radius:12px;
+}
+.sheet-surface .plane-orientation button:hover { color:var(--ink); background:var(--hover); }
+.sheet-surface .plane-orientation .plane-north { position:relative; width:22px; height:22px; }
+.sheet-surface .plane-orientation .plane-turn { width:auto; height:23px; gap:3px; padding:0 8px; margin:2px 0 3px; }
+.sheet-surface .plane-orientation .plane-turn[aria-pressed=true] { background:var(--accent); color:var(--on-accent,white); }
+.sheet-surface .plane-orientation .plane-degrees {
+  width:auto; height:22px; min-width:46px; padding:0 5px 0 8px; gap:1px;
+}
+.plane-sheet .view-corner .plane-label-menu { width:17px; margin-left:-2px; }
+.popup.plane-actions {
+  position:fixed; z-index:55; animation:none; padding:5px;
+  width:min(228px,calc(100vw - 12px)); font-size:13px;
+  overflow:auto; overscroll-behavior:contain;
+}
+.plane-actions:has(.plane-label-actions) { width:min(218px,calc(100vw - 12px)); }
+.plane-label-actions label { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:3px 6px; }
+.plane-label-actions label select { width:104px; min-height:27px; }
+.plane-label-actions+.plane-label-actions { border-top:1px solid var(--edge); margin-top:4px; padding-top:4px; }
+.plane-actions button:focus-visible { outline-offset:-2px; }
+.plane-angle,.plane-angle label,.plane-snap { display:flex; align-items:center; gap:7px; }
+.plane-angle,.plane-snap { padding:2px 5px; }
+.plane-angle label { flex:1; min-width:0; white-space:nowrap; }
+.plane-angle input { width:100%; padding:4px 6px; text-align:right; font-variant-numeric:tabular-nums; }
+.plane-angle button { flex:none; width:26px; height:26px; color:var(--accent); }
+.plane-snap { justify-content:space-between; }
+.plane-snap select { padding-block:4px; min-width:86px; }
+.plane-row { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:2px; }
+.plane-row button { height:29px; font-variant-numeric:tabular-nums; }
+@container(max-height:256px) or (max-width:360px){
+  .plane-orientation { top:3px; right:4px; }
+  .plane-dial { width:58px; }
+}
+/* Keep the tag and its menu together when selection tools replace the grid controls. */
+@container(max-width:790px){
+  .plane-sheet .view-corner:has(.selection-toolbar) .sheet-options { display:flex; margin-left:0; }
+  .plane-sheet .view-corner:has(.selection-toolbar) .sheet-options>:is(:first-child,.grid-snap) { display:none; }
+}
+@container(max-width:525px){
+  .plane-sheet .view-corner:has(.selection-toolbar) .sheet-options { margin-left:auto; }
+  .plane-sheet .view-corner .selection-toolbar {
+    position:absolute; top:var(--view-head); right:4px; border:1px solid var(--edge);
+  }
+  .plane-sheet:has(.selection-toolbar) .plane-orientation { top:calc(var(--view-head) + 5px); }
+}

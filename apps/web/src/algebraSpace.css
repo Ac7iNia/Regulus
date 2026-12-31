@@ -1,0 +1,133 @@
+.algebra-window { --rail:46px; container-type:size; }
+.algebra-window:has(.tool-overlay[data-columns="2"]) { --rail:84px; }
+.algebra-window:not(:has(.tool-overlay)) { --rail:0px; }
+.algebra-header .tool-overlay[data-columns] {
+  left:6px; height:calc(100cqh - 49px); max-height:none; z-index:3;
+  --canvas:var(--paper); --canvas-control:var(--bar); --canvas-ink:var(--ink);
+  --canvas-muted:var(--muted); --canvas-hover:var(--hover);
+  color:var(--ink); cursor:default;
+}
+.algebra-header .tool-stack:first-child { margin-top:0; }
+.workspace .algebra-header {
+  display:grid; grid-template-columns:auto 1fr auto 1fr 58px; font-size:13px;
+}
+.algebra-header .pane-type { grid-area:1/1; }
+.algebra-controls { display:flex; grid-area:1/2; gap:4px; align-items:center; }
+.algebra-controls .divider { flex:none; margin:0 2px; background:var(--line); height:15px; }
+.algebra-controls .projection-picker { padding-left:0; }
+.algebra-controls .projection-picker select { padding:3px 20px 3px 4px; background-position:right 3px center; }
+.algebra-header .pane-space { grid-area:1/4; }
+.algebra-header .pane-actions { grid-area:1/5; justify-self:end; }
+.algebra-controls button.algebra-panel-toggle[aria-expanded] {
+  flex:none; width:26px; height:26px; color:var(--muted); background:transparent; transition:none;
+}
+.algebra-controls button.algebra-panel-toggle[aria-expanded]:hover { background:var(--hover); }
+.algebra-switcher,.algebra-tabs { display:flex; min-width:0; align-items:center; gap:2px; }
+.algebra-switcher { grid-area:1/3; max-width:calc(100cqw - 492px); }
+.algebra-tabs [role=tab] span { max-width:120px; overflow:hidden; text-overflow:ellipsis; }
+.algebra-tabs { overflow-x:auto; scrollbar-width:none; overscroll-behavior:contain; }
+.algebra-switcher button { flex:none; height:27px; color:var(--muted); font-size:13px; outline-offset:-2px; }
+.algebra-switcher [role=tab] { padding:0 12px; }
+.algebra-switcher [aria-selected=true] { background:var(--panel); color:var(--ink); box-shadow:inset 0 -2px var(--action); }
+.algebra-switcher select { display:none; background-color:var(--panel); border:0; font-size:13px; height:25px; }
+.algebra-add { width:27px; }
+@container algebra (width >= 620px) {
+  .workspace .algebra-header { grid-template-columns:96px 1fr auto 1fr 102px; }
+  .algebra-header .pane-space { margin-left:74px; }
+  .algebra-header .pane-type { width:96px; }
+}
+/* At half a desktop split, use the spare drag area for sheet tabs. */
+@container algebra (620px <= width < 800px) {
+  .workspace .algebra-header { grid-template-columns:96px 1fr auto 1fr 60px; }
+  .algebra-header .pane-space { margin-left:0; }
+  .algebra-switcher { max-width:calc(100cqw - 406px); }
+  .algebra-switcher [role=tab] { padding:0 5px; }
+}
+@container algebra (width < 620px) {
+  .workspace .algebra-header { grid-template-columns:auto max-content minmax(0,1fr) 0 58px; }
+  .algebra-header .pane-space { min-width:0; }
+  .algebra-switcher { width:100%; max-width:148px; justify-self:center; }
+  .algebra-tabs { display:none; }
+  .algebra-switcher select { display:block; flex:1; min-width:0; }
+}
+@container algebra (width < 490px) {
+  .algebra-header .pane-type span { display:none; }
+  .algebra-header .pane-type select { min-width:0; padding:0; }
+  .algebra-controls { gap:0; }
+  .algebra-controls .tools-index { padding-inline:2px; }
+  .algebra-switcher select { padding-inline:5px 16px; background-position:right 2px center; }
+}
+@container algebra (width < 424px) {
+  .algebra-controls .projection-picker {
+    position:relative; width:36px; padding-left:4px; background:var(--arrow) no-repeat right 2px center;
+  }
+  .algebra-controls .projection-picker::before { content:attr(data-symbol); font:17px/25px "Cambria Math",serif; }
+  .algebra-controls .projection-picker:focus-within { outline:1px solid var(--focus); }
+  .algebra-controls .projection-picker select { position:absolute; inset:0; width:100%; min-width:0; padding:0; opacity:0; }
+}
+@container algebra (width < 360px) {
+  .algebra-controls .tools-index svg { display:none; }
+  .algebra-switcher select { padding-inline:2px; background-image:none; }
+  .algebra-switcher button { width:22px; }
+  .algebra-header .pane-type .ui-icon:last-of-type { display:none; }
+  .algebra-header .pane-type { min-width:20px; }
+}
+
+@container algebra (width < 312px) {
+  .workspace .algebra-header { grid-template-columns:auto max-content minmax(0,1fr) 0 46px; gap:2px; padding-left:3px; }
+  .algebra-header .pane-actions button { width:23px; }
+}
+
+.algebra-body {
+  display:grid; grid-template-columns:clamp(240px,26%,560px) minmax(0,1fr);
+  min-height:0; grid-template-rows:minmax(0,1fr); position:relative; overflow:hidden;
+  padding-left:var(--rail); background:var(--paper);
+}
+.algebra-operations { display:flex; min-width:0; background:var(--paper); }
+.algebra-panel {
+  display:grid; grid-template:32px minmax(0,1fr) / minmax(0,1fr); flex:1; min-width:0;
+  background:var(--panel); border-inline:1px solid var(--edge);
+}
+.algebra-heading {
+  display:flex; align-items:center; padding:0 4px 0 12px;
+  font-size:13px; border-bottom:1px solid var(--edge); color:var(--ink);
+}
+.algebra-writing>button,.algebra-remove {
+  width:28px; height:28px; flex:none; color:var(--muted);
+}
+@container algebra (width < 620px) {
+  .algebra-body { grid-template-columns:clamp(104px,35%,210px) minmax(0,1fr); }
+  .algebra-heading { padding-left:6px; }
+  .algebra-list article { padding-inline:6px; }
+}
+.algebra-body:has(.algebra-operations[hidden]) { grid-template-columns:0 minmax(0,1fr); }
+.algebra-operations[hidden] { display:none; }
+@container algebra (width < 425px) {
+  .algebra-body .algebra-paper { padding-inline:4px; }
+  .algebra-writing .math-input { padding-inline:3px; }
+}
+
+.algebra-paper {
+  grid-column:2; min-width:0; overflow:auto; overscroll-behavior:contain; background:var(--panel); color:var(--ink);
+  padding:clamp(12px,2cqw,34px) clamp(10px,4cqw,72px) 16px;
+  display:flex; flex-direction:column; scroll-padding:12px;
+}
+.algebra-writing,.algebra-row { display:flex; align-items:center; gap:5px; flex:none; min-height:54px; }
+.algebra-row { border-bottom:1px solid var(--edge); }
+.algebra-expression {
+  flex:1; min-width:0; justify-content:flex-start; padding:10px; font-size:19px; color:var(--ink);
+  overflow:auto; text-align:left; user-select:text;
+}
+.algebra-expression:disabled { opacity:1; }
+.algebra-expression .formula { flex:none; }
+.algebra-expression code { font-size:15px; }
+.algebra-row:not(:hover,:focus-within) .algebra-remove { opacity:0; }
+.algebra-writing { margin:6px 0; }
+.algebra-writing .math-input { flex:1; border-color:var(--edge); background:var(--paper); padding:6px 8px; }
+.algebra-writing .math-input:focus-within { border-color:var(--focus); }
+.algebra-writing .math-input input { background:none; font-size:15px; }
+.algebra-writing .math-input math-field { font-size:19px; color:var(--ink); --caret-color:var(--ink); }
+.algebra-writing button:enabled { color:var(--accent); }
+.algebra-session { margin-top:auto; align-self:flex-end; padding-top:12px; color:var(--muted); font-size:12px; }
+
+.tool-tooltip strong + code { display:block; margin-top:4px; }

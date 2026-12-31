@@ -1,0 +1,10 @@
+.intrinsic-data { min-width:0; font-variant-numeric:tabular-nums; }
+.intrinsic-data .intrinsic-entry .property-row>div { background:var(--paper); font-size:14px; }
+.intrinsic-components { min-width:0; background:var(--paper); margin-top:7px; padding:6px 8px; border-radius:3px; }
+.intrinsic-header { display:flex; align-items:center; justify-content:space-between; gap:4px; flex-wrap:wrap; }
+.intrinsic-header>span { min-width:0; overflow:auto; scrollbar-width:thin; color:var(--ink); font-size:15px; }
+.intrinsic-pager { display:flex; align-items:center; gap:4px; margin-left:auto; font-size:12px; color:var(--muted); }
+.intrinsic-pager button { width:24px; height:24px; padding:0; color:var(--accent); border-radius:3px; }
+.intrinsic-pager button:hover:not(:disabled) { background:var(--hover); }
+.intrinsic-components .matrix-result { max-width:100%; scrollbar-width:thin; margin:6px 0; color:var(--ink); }
+.intrinsic-components .matrix-result td { padding:3px 6px; font-size:15px; }

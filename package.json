@@ -1,0 +1,43 @@
+{
+  "name": "projective3d",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "libraries/*"
+  ],
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "scripts": {
+    "predev": "node scripts/ensure-kernel.mjs",
+    "prebuild": "npm run build:kernel",
+    "dev": "vite --config apps/web/vite.config.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && vite build --config apps/web/vite.config.ts --base ./",
+    "preview": "vite preview --config apps/web/vite.config.ts",
+    "build:kernel": "node scripts/rust.mjs build"
+  },
+  "dependencies": {
+    "@fontsource-variable/noto-sans-sc": "5.3.2",
+    "@fontsource/noto-serif-sc": "5.3.2",
+    "fontkit": "2.0.4",
+    "mathlive": "0.111.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "svgpath": "2.6.0",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/fontkit": "2.0.9",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@types/three": "0.187.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  }
+}

@@ -1,0 +1,7 @@
+.line-constructions { display:grid; gap:8px; grid-template-columns:minmax(0,1fr); }
+.line-constructions .construction-scalars label { display:flex; align-items:center; gap:8px; color:var(--ink); }
+.line-constructions .map-field>.map-object { flex:1; }
+.line-constructions .construction-scalars { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr)); gap:6px; }
+.line-constructions .math-input { min-width:0; flex:1; padding:3px 4px; }
+.line-pin-base { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+.line-pin-base input { margin:0; accent-color:var(--accent); }

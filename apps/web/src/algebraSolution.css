@@ -1,0 +1,10 @@
+.algebra-row:has(>.algebra-solution) { flex-wrap:wrap; }
+.algebra-solution {
+  order:2; flex:0 0 100%; min-width:0; max-height:min(42vh,380px); overflow:auto;
+  margin-bottom:12px; padding:4px 10px; font-size:13px; line-height:1.6;
+  border-inline-start:2px solid var(--edge); overflow-wrap:anywhere; user-select:text;
+}
+.algebra-solution>div:first-child { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.algebra-solution label,.algebra-solution>div:nth-child(2) { color:var(--muted); }
+.algebra-solution select { font:inherit; background:var(--paper); color:var(--ink); border:1px solid var(--edge); }
+.algebra-solution output { white-space:pre-wrap; }

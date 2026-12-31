@@ -1,0 +1,15 @@
+.options-dialog.paste-bindings { width:min(448px,100% - 24px); }
+.paste-roots { max-height:36dvh; overflow:auto; margin:12px 0; border:1px solid var(--edge); border-radius:3px; }
+.paste-roots button { display:grid; width:100%; grid-template-columns:1fr 1fr 1.5fr; gap:5px; padding:8px; text-align:left; }
+.paste-roots button+button { border-top:1px solid var(--edge); }
+.paste-roots button[aria-pressed=true] { background:var(--hover); box-shadow:inset 3px 0 var(--action); }
+.paste-roots button span { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+.paste-roots button span:nth-child(2) { color:var(--muted); }
+.paste-roots button span:last-of-type { text-align:right; }
+.paste-error,.paste-roots small { grid-column:1/-1; color:var(--red); font-size:12px; overflow-wrap:anywhere; }
+.paste-error { margin-top:10px; }
+.paste-choice,.paste-actions,.paste-pick { display:flex; gap:6px; align-items:center; }
+.paste-choice select { min-width:0; flex:1; }
+.paste-actions { margin-top:16px; flex-wrap:wrap; }
+.paste-actions button:first-child { color:var(--pressed); margin-right:auto; }
+.paste-pick.popup { position:fixed; z-index:100; top:12%; left:50%; transform:translateX(-50%); max-width:90%; overflow-wrap:anywhere; padding-left:12px; }

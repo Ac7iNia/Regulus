@@ -1,0 +1,18 @@
+.algebra-evidence-toggle { flex:none; width:23px; height:26px; color:var(--muted); }
+.algebra-row:has(>.algebra-evidence) { flex-wrap:wrap; }
+.algebra-evidence {
+  order:2; flex:0 0 100%; min-width:0; max-height:min(42vh,380px); overflow:auto;
+  margin:0 0 12px; padding:4px 10px; font-size:13px; line-height:1.6;
+  border-inline-start:2px solid var(--edge); user-select:text;
+}
+.algebra-evidence>div {
+  display:grid; grid-template-columns:minmax(0, min(8em,32%)) minmax(0,1fr);
+  align-items:baseline; gap:8px; padding-block:3px;
+}
+.algebra-evidence dt { color:var(--muted); overflow-wrap:anywhere; }
+.algebra-evidence dd { margin:0; white-space:pre-wrap; overflow-x:auto; overflow-wrap:anywhere; }
+.algebra-evidence .formula { font-size:15px; }
+@container algebra (width < 480px) {
+  .algebra-evidence>div { display:block; }
+  .algebra-evidence-toggle { width:20px; }
+}

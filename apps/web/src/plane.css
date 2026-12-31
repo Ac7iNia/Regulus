@@ -1,0 +1,29 @@
+.plane-sheet { padding-top:var(--view-head); display:flex; flex-direction:column; height:100%; background:var(--panel); }
+.sheet-empty { display:grid; place-items:center; height:100%; color:var(--muted); }
+.plane-sheet .sheet-tools { overflow:auto; overscroll-behavior:contain; scrollbar-width:none; align-items:center; gap:2px; }
+.sheet-tools button[data-divider] { margin-top:7px; }
+.sheet-tools button[data-divider]::before { content:""; position:absolute; background:var(--canvas-grid); width:21px; height:1px; top:-5px; }
+.sheet-surface { flex:1; min-height:0; position:relative; overflow:hidden; user-select:none; isolation:isolate; container-type:size; }
+.sheet-surface>svg { display:block; touch-action:none; cursor:default; }
+.sheet-paper,.sheet-surface .plane-ink { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; display:none; z-index:-1; }
+.sheet-paper { z-index:-2; }
+.sheet-surface[data-backend="WebGPU"] :is(.plane-ink,.sheet-paper) { display:block; }
+.sheet-surface[data-backend="WebGPU"]>svg :is([data-sheet-ink],[data-publication="axes"],[data-publication="plane"]) { opacity:0; }
+.sheet-surface[data-backend="WebGPU"]>svg [data-preselected][data-sheet-ink],
+.sheet-surface[data-backend="WebGPU"]>svg [data-preselected] [data-sheet-ink] { opacity:1; }
+.sheet-guides { position:absolute; inset:0; pointer-events:none; }
+.sheet-surface>svg[data-navigate="pan"] { cursor:grabbing; }
+/* Keep publication-safe ink in the SVG attributes. Theme overrides are screen-only. */
+.sheet-grid { stroke:var(--canvas-grid); }
+.sheet-axis { stroke:var(--canvas-axis); }
+.sheet-dot { stroke:var(--canvas); }
+.sheet-surface [data-label] { cursor:grab; }
+.sheet-surface [data-label]:active { cursor:grabbing; }
+.sheet-surface text { paint-order:stroke; stroke:var(--canvas); stroke-width:3.5; stroke-linejoin:round; }
+.sheet-surface text:not([font-family]) { font:italic 18px KaTeX_Math,serif; }
+.sheet-surface .floating { position:absolute; display:flex; gap:2px; padding:4px; }
+.sheet-surface button { flex:none; width:28px; height:28px; }
+.sheet-surface .sheet-zoom { right:13px; top:auto; bottom:12px; gap:5px; padding:0; flex-direction:column; background:transparent; border:none; }
+@container (height <= 256px) { .sheet-surface .sheet-zoom { flex-direction:row; bottom:6px; } }
+.sheet-zoom button { background:var(--canvas-control); color:var(--canvas-ink); border-radius:50%; width:26px; height:26px; }
+.selection-toolbar .create-plane { color:var(--accent); background:var(--tint); }

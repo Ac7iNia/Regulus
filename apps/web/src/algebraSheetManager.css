@@ -1,0 +1,19 @@
+.algebra-sheet-manager {
+  width:min(256px,94vw); margin:auto; padding:0; max-height:94dvh;
+  border:1px solid var(--edge); border-radius:4px; box-shadow:var(--shadow);
+  font-size:13px; overflow-wrap:anywhere;
+}
+.algebra-sheet-manager::backdrop { background:var(--backdrop); }
+.algebra-sheet-manager > div { padding:6px; }
+.algebra-sheet-manager strong { display:block; padding:6px 10px 10px; color:var(--ink); }
+.algebra-sheet-manager button { padding:7px 10px; min-height:34px; }
+.algebra-sheet-manager > div > button { justify-content:start; width:100%; gap:10px; }
+.algebra-sheet-manager form { padding:15px; }
+.algebra-sheet-manager input { display:block; width:100%; margin-top:6px; }
+.algebra-sheet-manager [role=alert] { color:var(--red); }
+.algebra-sheet-manager footer { display:flex; justify-content:end; gap:6px; margin-top:8px; }
+.algebra-sheet-manager select {display:block;width:100%;margin:6px 0;}
+.algebra-sheet-manager .algebra-sharing {padding:14px;}
+.algebra-sheet-manager .algebra-sharing form {padding:12px 0 0;border-top:1px solid var(--edge);}
+.algebra-book-history {display:flex;justify-content:space-between;}
+.algebra-manage { width:27px; }

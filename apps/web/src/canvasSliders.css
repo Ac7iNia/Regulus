@@ -1,0 +1,28 @@
+.canvas-sliders {
+  position:absolute; inset:calc(var(--view-head) + 10px + var(--prompt-clearance,0px)) min(92px,18%) 10px var(--toolbar-avoid-left,10px);
+  display:flex; flex-flow:column wrap; align-content:flex-start; gap:6px;
+  color:var(--canvas-ink); pointer-events:none; overflow:hidden;
+}
+.canvas-slider-slot,.canvas-slider { width:min(232px,100%); height:40px; flex:none; }
+.canvas-slider {
+  display:flex; align-items:center; gap:6px; pointer-events:auto; user-select:none;
+  background:var(--canvas-control); padding:0 10px 0 2px; border-radius:5px;
+  border:1px solid transparent; font-size:13px;
+}
+.canvas-slider:is(:hover,:focus-within,[data-selected]) { border-color:var(--canvas-edge); }
+.canvas-slider[data-moving] { z-index:1; background:var(--canvas-tint); }
+.canvas-slider button {
+  display:flex; align-items:center; justify-content:flex-start; gap:6px; width:42%; padding:0 3px;
+  cursor:grab; touch-action:none; color:inherit; height:100%; overflow:hidden;
+}
+.canvas-slider button:active { cursor:grabbing; }
+.canvas-slider button:not(:disabled):hover { color:inherit; background:transparent; }
+.canvas-slider button i {
+  flex:none; width:8px; height:15px; color:var(--canvas-muted);
+  background:radial-gradient(circle,currentColor 1px,transparent 1.3px) 0 0 / 4px 5px;
+}
+.canvas-slider button span { pointer-events:none; }
+.canvas-slider button>span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.canvas-slider input[type=range] {
+  flex:1; min-width:0; margin:0; cursor:ew-resize; height:28px; accent-color:var(--point-ink);
+}

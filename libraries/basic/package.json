@@ -1,0 +1,21 @@
+{
+  "name": "@projective3d/basic",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./algebra": "./src/algebra/index.ts",
+    "./triangle": "./src/triangle/index.ts",
+    "./tetrahedron": "./src/tetrahedron/index.ts",
+    "./projective": "./src/projective/index.ts",
+    "./line-geometry": "./src/line-geometry/index.ts",
+    "./lie": "./src/lie/index.ts",
+    "./twisted-cubic": "./src/twisted-cubic/index.ts",
+    "./reference-tetrahedron": "./src/reference-tetrahedron.ts"
+  },
+  "dependencies": {
+    "@projective3d/contracts": "0.1.0",
+    "@projective3d/library": "0.1.0"
+  }
+}

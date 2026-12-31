@@ -1,0 +1,1 @@
+{"name":"@projective3d/interaction","private":true,"version":"0.1.0","type":"module","exports":"./src/index.ts","dependencies":{"@projective3d/contracts":"0.1.0","three":"0.187.0"}}

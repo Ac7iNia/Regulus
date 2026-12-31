@@ -1,0 +1,20 @@
+.layout-presets {
+  width:min(454px,96vw); max-height:90dvh; margin:auto; padding:0; font-size:13px;
+  background:var(--panel); color:var(--ink); border:1px solid var(--seam); border-radius:4px; box-shadow:var(--shadow);
+}
+.layout-presets::backdrop { background:var(--backdrop); }
+.layout-presets header,.layout-presets form,.preset-defaults,.preset-list>div { display:flex; align-items:center; gap:6px; }
+.layout-presets header { justify-content:space-between; padding:4px 6px 4px 13px; background:var(--bar); border-bottom:1px solid var(--seam); }
+.preset-defaults { padding:10px; flex-wrap:wrap; }
+.preset-defaults button { flex:auto; gap:7px; padding:7px; border:1px solid var(--line); }
+.preset-defaults svg,.preset-list .menu-item svg { color:var(--accent); flex:none; }
+.preset-list { max-height:45dvh; overflow:auto; padding:5px; border-top:1px solid var(--edge); }
+.preset-list>div { padding:2px; gap:2px; }
+.preset-list [data-editing] { background:var(--tint); }
+.preset-list .menu-item { flex:1; min-width:0; }
+.preset-list span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.layout-presets form { padding:10px; border-top:1px solid var(--edge); }
+.layout-presets form span,.layout-presets input { flex:1; min-width:0; overflow-wrap:anywhere; }
+.layout-presets input { padding:7px; font-size:13px; }
+.layout-presets form button { gap:5px; padding:7px 10px; }
+.layout-presets [role=alert] { padding:6px 12px; color:var(--red); }

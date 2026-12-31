@@ -1,0 +1,36 @@
+.cleanup-dialog {
+  width:min(440px,94vw); border:1px solid var(--seam); box-shadow:var(--shadow); padding:0; margin:auto;
+  font-size:13px; max-height:94dvh; border-radius:6px; background:var(--panel); color:var(--ink);
+}
+.cleanup-dialog::backdrop { background:var(--backdrop); }
+.cleanup-dialog form { display:flex; flex-direction:column; max-height:92dvh; min-width:0; }
+.cleanup-dialog :is(header,footer,.cleanup-actions) {
+  display:flex; align-items:center; gap:8px; min-width:0; flex:none;
+}
+.cleanup-dialog header { background:var(--bar); border-bottom:1px solid var(--seam); padding:5px 7px 5px 14px; }
+.cleanup-dialog header button { margin-left:auto; }
+.cleanup-dialog .cleanup-actions { padding:8px 14px; }
+.cleanup-dialog .cleanup-actions button,.cleanup-dialog footer button {
+  padding:4px 10px; border-radius:4px; min-height:28px;
+}
+.cleanup-list {
+  height:min(316px,44dvh); overflow:auto; border-block:1px solid var(--seam); background:var(--paper);
+}
+.cleanup-row {
+  display:flex; align-items:center; gap:9px; height:28px; padding:0 16px; cursor:pointer; min-width:0;
+}
+.cleanup-row:hover { background:var(--hover); }
+.cleanup-row[data-checked] { background:var(--tint); box-shadow:inset 2px 0 var(--focus); }
+.cleanup-row[data-cascaded] { background:var(--tint); }
+.cleanup-row input { margin:0; flex:none; }
+.cleanup-row .object-name { font-size:14px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cleanup-row .member-kind { font-size:12px; color:var(--muted); margin-left:auto; white-space:nowrap; }
+.cleanup-cascade-tag {
+  font-size:11px; color:var(--red); border:1px solid var(--red); border-radius:3px; padding:0 5px;
+  line-height:17px; flex:none;
+}
+.cleanup-empty { padding:24px 16px; color:var(--muted); text-align:center; }
+.cleanup-dialog .cleanup-note { padding:8px 14px 0; color:var(--red); font-size:12px; }
+.cleanup-dialog footer { justify-content:flex-end; padding:10px 14px; }
+.cleanup-dialog footer .apply-button { background:var(--tint); color:var(--ink); width:auto; margin:0; }
+.cleanup-dialog footer .apply-button:hover { background:var(--hover); }

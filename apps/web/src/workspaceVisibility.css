@@ -1,0 +1,11 @@
+.workspace-tools .end-isolation { position:absolute; left:14px; bottom:14px; gap:6px; height:32px; padding:0 10px; color:var(--accent); font-size:13px; }
+.selection-toolbar button.display-action { padding:0 6px; }
+@container (max-width:680px) {
+  .selection-toolbar button>span { display:none; }
+  .selection-toolbar button { padding:0 6px; }
+  .selection-toolbar .object-name { max-width:54px; }
+}
+@container (max-width:365px) {
+  .selection-toolbar .object-name { display:none; }
+  .selection-toolbar button,.selection-toolbar button.display-action { padding:0 5px; }
+}

@@ -1,0 +1,12 @@
+.view-actions .study-trigger[aria-pressed=true] { background:var(--accent); color:white; }
+.popup.study-camera { position:fixed; z-index:56; padding:5px; width:min(242px,calc(100vw - 12px)); overflow:auto; overscroll-behavior:contain; animation:none; }
+.study-camera .menu-item { user-select:none; touch-action:none; }
+.study-camera .menu-item span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.study-camera form,.study-bookmark { display:flex; align-items:center; gap:4px; }
+.study-camera form { padding:4px 6px 6px; }
+.study-camera input,.study-bookmark .menu-item { flex:1; min-width:0; }
+.study-camera input { padding:5px 7px; }
+.study-camera form button { padding:5px 7px; }
+.study-bookmark .icon-button { width:26px; height:26px; }
+.tool-parameters.sphere-parameters .tool-window-body>label { grid-template-columns:82px minmax(0,1fr); }
+.sphere-basis { color:var(--muted); font-size:13px; line-height:1.5; padding-block:5px; }

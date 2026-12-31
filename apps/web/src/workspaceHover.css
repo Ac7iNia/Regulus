@@ -1,0 +1,21 @@
+.object-row[data-preselected]:not(.selected,.in-use) { background:var(--hover); }
+.plane-sheet [data-preselected] { filter:drop-shadow(0 0 2px var(--focus)); }
+.plane-sheet [data-preselected] :is(path,circle)[stroke]:not([stroke="transparent"],[stroke="white"]) { stroke:var(--focus); }
+.plane-sheet text[data-preselected] { fill:var(--focus); }
+.page-text-ref {
+  border-radius:3px;
+  transition:background-color .14s ease,box-shadow .14s ease;
+}
+.page-text-ref[data-preselected],
+.page-text-ref:focus-visible {
+  background:color-mix(in srgb,var(--accent) 22%,transparent);
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 65%,transparent);
+  outline:none;
+}
+.page-text-reference[data-preselected] {
+  background:var(--tint);
+  box-shadow:inset 2px 0 var(--focus);
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-text-ref { transition:none; }
+}

@@ -1,0 +1,22 @@
+.map-object {
+  display:flex; align-items:center; justify-content:space-between; gap:4px; padding:3px 7px; min-height:30px;
+  min-width:0; background:var(--field); color:var(--ink); border-radius:4px; font-size:13px;
+}
+.map-object svg { flex:none; color:var(--muted); }
+.map-object:disabled,.map-object-options [role=option]:disabled { color:var(--muted); }
+.map-object-options {
+  position:fixed; margin:0; padding:4px; width:max-content; max-width:min(380px,calc(100vw - 12px));
+  background:var(--panel); color:var(--ink); border:1px solid var(--edge); border-radius:6px;
+  box-shadow:var(--shadow); overflow:auto; overscroll-behavior:contain;
+}
+.map-object-options [role=group]+[role=group] { margin-top:4px; border-top:1px solid var(--edge); }
+.map-object-options [role=group]>span { display:block; padding:6px 8px 3px; color:var(--muted); font-size:12px; }
+.map-object-options button[role=option] {
+  display:flex; justify-content:flex-start; width:100%; padding:3px 8px; margin:0; min-height:30px; font-size:13px;
+  background:transparent; border-radius:4px; text-align:left;
+}
+.map-object-options button[role=option][aria-selected=true] { background:var(--selection); }
+.map-object-options button[role=option]:enabled:hover { background:var(--hover); }
+:is(.map-object,.map-object-options [role=option]):focus-visible { outline:1px solid var(--focus); outline-offset:-1px; }
+:is(.map-object,.map-object-options [role=option])>span { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+:is(.map-object,.map-object-options) .formula { font-size:15px; line-height:1.45; }
