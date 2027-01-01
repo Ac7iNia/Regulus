@@ -3,9 +3,7 @@ import {WebGLCoordinateSystem,type OrthographicCamera,type PerspectiveCamera,typ
 import {pickDepth,pickThrough,tiedDepth} from './pickDepth.ts';
 export {pickThrough,depthSlack} from './pickDepth.ts';
 
-export function visibleDepth(z:number,camera:PerspectiveCamera|OrthographicCamera){
-  return z>=(camera.coordinateSystem===WebGLCoordinateSystem?-1:0)&&z<=1;
-}
+export {visibleDepth} from '@projective3d/interaction';
 
 // Start all depth candidates on the visible near plane. A perspective
 // ray's distance to that plane varies across the viewport.
