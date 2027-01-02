@@ -55,6 +55,15 @@ pub unsafe extern "C" fn kernel_evaluate_dense(ptr: *const u8, len: u32) -> u64 
     crate::matrix::integer::packed::evaluate(input).map_or(0, owned_response)
 }
 
+/// Optional ABI v1 sparse integer input. Zero requests the original JSON path.
+/// # Safety
+/// ptr/len must describe a live input allocation returned by kernel_alloc.
+#[no_mangle]
+pub unsafe extern "C" fn kernel_evaluate_sparse(ptr: *const u8, len: u32) -> u64 {
+    let input = std::slice::from_raw_parts(ptr, len as usize);
+    crate::protocol::evaluate_sparse(input).map_or(0, owned_response)
+}
+
 /// Optional ABI v1 dictionary for repeated complex scalars. Zero means retry
 /// the unmodified JSON request, retaining its diagnostics and limits.
 /// # Safety

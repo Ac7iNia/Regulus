@@ -1,7 +1,7 @@
 {
   "name": "@projective3d/web",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "dependencies": {
     "@projective3d/library": "0.1.0",

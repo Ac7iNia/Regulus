@@ -37,7 +37,7 @@ export function detachRestriction(d:ConstructionDefinition,value:GeometryValue){
   if(value.classicSurface&&d.inputs.length)return '解除依赖会丢失经典曲面构型';
   if(d.kind==='point'&&value.coordinates)return;
   if(!d.tool.package.startsWith('projective3d.personal.')&&(value.section||value.surfaceSection||value.system))return;
-  if(d.kind==='matrix'||value.projectiveMap||value.isoconjugation||value.quartic||value.interpolatedQuartic||value.symmetricQuartic||value.septic||value.simsonEnvelope||value.steinerInversePedal||value.isogonalSurface||value.lineFamily||Object.hasOwn(sizes,d.kind))return;
+  if(value.quadricSystem||d.kind==='matrix'||value.projectiveMap||value.isoconjugation||value.quartic||value.interpolatedQuartic||value.symmetricQuartic||value.septic||value.simsonEnvelope||value.steinerInversePedal||value.isogonalSurface||value.lineFamily||Object.hasOwn(sizes,d.kind))return;
   if(d.kind==='curve'&&value.complexSection)return;
   if(d.kind==='curve'&&value.conic&&value.plane&&value.coefficients)return;
   if(d.kind==='curve'&&value.equations?.length===2||d.kind==='surface'&&value.equations?.length===1)return;

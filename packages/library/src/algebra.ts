@@ -1,21 +1,24 @@
 import {quadricPairPreview} from './quadric-pair-preview.ts';
 import {planeMesh} from './affine-trace.ts';
 import {complexSectionPoint} from './complex-roots.ts';
-import {mathLimits} from '@projective3d/contracts';
+import {complexEquation} from './complex-equation.ts';
+import {displayRayLimits,mathLimits} from '@projective3d/contracts';
 import {numericalIntersection} from './continuation.ts';
 import {intersectSystem,intersectDeep} from './solutions.ts';
 import {lowerDimensionalPreview} from './lower-dimensional-preview.ts';
 import {isolatedReal} from './isolated.ts';
 import {canSampleSupport} from './surface-support.ts';
 import {triangularPreview} from './surface-triangular.ts';
+import {windowPreview} from './certified-window.ts';
 import {worldEquation} from './common-surface.ts';
 import {numericPaths} from './numeric-path.ts';
 import {powerPreview} from './power-preview.ts';
-import {localPowerPreview} from './local-power-chart.ts';
-import {highLayerPreview} from './high-layer-preview.ts';
+import {liftedPowerPreview,localPowerPreview} from './local-power-chart.ts';
+import {liftedPerturbationPreview} from './power-perturbation.ts';
+import {highLayerPreview,lowLayerPreview} from './high-layer-preview.ts';
 import {powerPlanePreview} from './sparse-support.ts';
 import {checkPowerFallback} from './local-power-form.ts';
-import {algebraicPreview,compactChart,exceedsPreviewBudget,previewBudget,sparsePreview} from './sparse-preview.ts';
+import {algebraicPreview,compactChart,exceedsPreviewBudget,previewBudget,sparsePreview,translatedGrid} from './sparse-preview.ts';
 import {packWeightLift} from './homogenize.ts';
 import {surfaceResolution} from './sampling.ts';
 import type {KernelPort,ConstructionResult,DisplayVector3,Equation,EquationSplit,GeometryValue,HomogeneousInput,LibraryImport,ObjectKind,PlaneSection,SampledMap,SurfaceFocus,ToolSpecification} from '@projective3d/contracts';
@@ -447,21 +450,28 @@ export function implicitPreview(value:GeometryValue,resolution:number,radius=4,k
   const analytic=analyticPreviews.get(value);
   if(analytic)return analytic;
   const focus=equations.length===1&&equations[0].degree>2?staticFocus:undefined;
+  const selected=equations.length===1&&!section&&equations[0].degree>=3&&
+    equations[0].degree<=displayRayLimits.degree&&isAlgebraicEquation(equations[0]);
   const delegate=()=>{
     if(!kernel?.deferImplicitSurface||value.kind!=='surface'||value.approximate||section||split)return false;
     const e=equations[0];
     // Only the display job crosses the worker boundary. Keep the ordered
     // source and its exact frame on the original mathematical result.
-    return kernel.deferImplicitSurface(e.degree>12?compactChart(e):e,resolution,radius,focus);
+    const job=!selected&&e.degree>12&&!packWeightLift(e)?.spatialPower?compactChart(e):e;
+    return kernel.deferImplicitSurface(job,resolution,radius,focus);
   };
   if(surfacePreview&&equations.length===1&&equations[0].degree>2){
     if(delegate())return {status:'valid',value,display:null};
     try{
       // Keep the dyadic window on an even grid, including over-budget frames.
       const n=surfacePreview==='reduced'?Math.max(24,2*Math.round(resolution*.39)):resolution;
+      if(selected)return sampledResult(value,{...sparsePreview(equations[0],radius,n,kernel),samplingRadius:radius});
+      const lifted=!value.approximate&&value.kind==='surface'&&
+        (liftedPowerPreview(equations[0],radius,n)??liftedPerturbationPreview(equations[0],radius,n));
+      if(lifted)return sampledResult(value,{...lifted,samplingRadius:radius});
       const input=equations[0].degree>12?compactChart(equations[0]):equations[0];
-      const triangular=!value.approximate&&triangularPreview(input,radius,n);
-      if(triangular)return sampledResult(value,{...triangular,samplingRadius:radius});
+      const local=!value.approximate&&(lowLayerPreview(input,radius,n)??triangularPreview(input,radius,n)??windowPreview(input,radius,n));
+      if(local)return sampledResult(value,{...local,samplingRadius:radius});
       const e=input.degree>12?input:compactChart(input);
       // For separable even-power shells the static chart is cheaper and
       // much more accurate than cutting the entire enclosing lattice.
@@ -473,7 +483,8 @@ export function implicitPreview(value:GeometryValue,resolution:number,radius=4,k
         catch{/* Unavailable chart: retain the bounded preview. */}
       }
       const mesh=e.degree>12?sparsePreview(e,radius,n,kernel):
-        shell?.indices.length?shell:interactivePieces(e,radius,n,focus)??interactiveMesh(previewField(e,kernel),radius,n,focus);
+        shell?.indices.length?shell:(!focus&&!value.approximate?translatedGrid(e,radius,n,kernel):undefined)??
+          interactivePieces(e,radius,n,focus)??interactiveMesh(previewField(e,kernel),radius,n,focus);
       return sampledResult(value,{...withCoverage(mesh),samplingRadius:radius});
     }catch(error){
       return {status:'valid',value,display:null,displayReason:error instanceof Error?error.message:String(error)};
@@ -515,10 +526,20 @@ export function implicitPreview(value:GeometryValue,resolution:number,radius=4,k
     return sampledResult(value,sampledMap);
   };
   let input=equations[0];
-  if(surface&&!value.approximate)try{
-    if(input.degree>12&&input.degree<=64&&input.degree%2===0&&resolution<=160)input=compactChart(input);
-    const triangular=triangularPreview(input,radius,resolution);
-    if(triangular)return sampled(triangular);
+  if(selected)try{return sampled(sparsePreview(input,radius,resolution,kernel));}
+  catch(error){return {status:'valid',value,display:null,displayReason:error instanceof Error?error.message:String(error)};}
+  if((surface||section)&&!value.approximate)try{
+    const mixed=surface&&value.kind==='surface'&&liftedPerturbationPreview(input,radius,resolution);
+    if(mixed)return sampled(mixed);
+    const layers=lowLayerPreview(input,radius,resolution,section);
+    if(layers)return sampled(layers);
+    if(surface){
+      if(input.degree>12&&input.degree<=64&&input.degree%2===0&&resolution<=160)input=compactChart(input);
+      const triangular=triangularPreview(input,radius,resolution)??windowPreview(input,radius,resolution);
+      if(triangular)return sampled(triangular);
+      const translated=!focus&&!section&&translatedGrid(input,radius,resolution,kernel);
+      if(translated)return sampled(translated);
+    }
   }catch(error){return {status:'valid',value,display:null,displayReason:error instanceof Error?error.message:String(error)};}
   const high=equations.some(e=>e.degree>12);
   const low=!high&&!equations.some(isAlgebraicEquation)&&lowerDimensionalPreview(section?[section.plane,section.support]:equations,radius,resolution);
@@ -628,7 +649,12 @@ export function algebraEvaluator(t:ExtensionTool):ToolSpecification['evaluate']{
         const limits=restored?sparseConstructionLimits:inputLimits(
           specified?args.at(-1)!:d.inputs.length>inputs.length?12:constructionLimits.maxDegree,kernel,specified);
         if(!limits)return {status:'invalid',reason:'最高次数须介于 1 和 '+(specified?sparseConstructionLimits:constructionLimits).maxDegree+' 之间'};
-        const equations=(specified?args.slice(0,-1):args).map(s=>parseEquation(s,frame,limits));
+        const sources=specified?args.slice(0,-1):args;
+        if(/^(?:Bary)?ImplicitCurve(?:Points|Budget)?$/.test(t.id)&&sources.some(s=>/^\s*Complex\(/i.test(s))){
+          const section=complexEquation(sources,frame,limits);
+          if(section)return section;
+        }
+        const equations=sources.map(s=>parseEquation(s,frame,limits));
         if(t.id.endsWith('ImplicitTwistedCubic'))return implicitCubic(d,equations,kernel);
         if(inferredEquationNames.includes(t.id)){
           const result=recognizedForm(equations,t.kind,kernel,surfaceResolution(d,192),d.appearance?.bounds,d.parameters.extent);

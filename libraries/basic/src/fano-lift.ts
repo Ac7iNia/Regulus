@@ -1,5 +1,5 @@
 import type {ExactComplexInput as Z} from '@projective3d/contracts';
-import {complexCoordinates,fraction,Ring,univariate as poly,type Polynomial} from '@projective3d/library';
+import {complexCoordinates,fraction,quadraticPairs,Ring,univariate as poly,type Polynomial} from '@projective3d/library';
 import {axes} from './singular-polynomial.ts';
 
 const mod=(a:bigint,n:bigint)=>(a%n+n)%n;
@@ -57,6 +57,9 @@ function verify(r:Ring,system:Polynomial[],h:poly.Poly,map:poly.Poly[]){
   for(const f of system){
     let sum:poly.Poly=[];
     for(const {value,powers:exponents} of f.values()){
+      if(axes.some(j=>exponents[j]&&!map[j].length)){
+        r.spend(1);continue;
+      }
       r.spend(1+exponents.reduce((x,y)=>x+y,0)*h.length);
       let term=[value];
       for(const j of axes)if(exponents[j]){
@@ -71,7 +74,7 @@ function verify(r:Ring,system:Polynomial[],h:poly.Poly,map:poly.Poly[]){
   return true;
 }
 
-export function decodeFibre(h:poly.Poly,map:poly.Poly[]):Z[][]|undefined{
+export function decodeFibre(h:poly.Poly,map:poly.Poly[],projected?:Ring):Z[][]|undefined{
   const {roots,factors}=poly.decompose(h);
   if(factors.length!==1||factors[0].multiplicity!==1)return;
   const extract=poly.isolatedCoordinates(factors,map);
@@ -81,22 +84,44 @@ export function decodeFibre(h:poly.Poly,map:poly.Poly[]):Z[][]|undefined{
     if(!q)return;
     result.push(q);
   }
-  if(factors[0].nonReal)
-    for(const root of complexCoordinates(factors[0],map))result.push(root.coordinates);
+  if(factors[0].nonReal){
+    const options=projected?{mode:'extended' as const,ring:projected}:undefined;
+    const nonreal=options&&h.length>=6&&h.length<=7?quadraticPairs(h,factors[0],map,options):
+      complexCoordinates(factors[0],map,true,options);
+    for(const root of nonreal)result.push(root.coordinates);
+  }
   if(result.length===h.length-1)return result;
 }
 
 // Hensel lift the entire square-free special fibre in its *open*
 // Grassmann chart. The zero coordinates of a Schubert cell may start
 // moving at the very next precision. A point uses h=t and constant maps.
-export function liftResidues(r:Ring,system:Polynomial[],p:bigint,monic:number[],initial:number[][]):Z[][]|undefined{
+export function liftResidues(r:Ring,system:Polynomial[],p:bigint,monic:number[],initial:number[][],
+    weights?:number[],verifiedSimple=false):Z[][]|undefined{
   const m=monic.length-1;
   const parameter=m===1?-1:initial.findIndex(a=>!a[0]&&a[1]===1);
-  if(m>1&&parameter<0)return;
+  if(m>1&&parameter<0&&!weights)return;
   let h=monic.map(BigInt),n=p;
   const blank=()=>Array<bigint>(m).fill(0n);
   let map=initial.map(a=>blank().map((_,i)=>BigInt(a[i]??0)));
   const derivative=(row:bigint[])=>row.slice(1).map((v,i)=>v*BigInt(i+1));
+  function reconstruction(){
+    const result=[h,...map].map(row=>row.map(x=>recover(x,n,p)));
+    if(result.some(row=>row.some(q=>!q)))return;
+    const [f,...coordinates]=result.map(row=>poly.trim(row.map(q=>q!)));
+    if(weights){
+      const t=coordinates.reduce<poly.Poly>((s,q,j)=>poly.add(s,poly.scale(q,[BigInt(weights[j]),1n])),[]);
+      if(t.length!==2||t[0][0]||poly.compare(t[1],poly.one))return;
+    }
+    if(verify(r,system,f,coordinates))return decodeFibre(f,coordinates,weights?r:undefined);
+  }
+  // Only the polar route has already checked full chart rank at each
+  // residue point. For it, a single good prime can suffice for a small
+  // rational univariate representation, even for a dense surface.
+  if(weights&&verifiedSimple){
+    const candidate=reconstruction();
+    if(candidate)return candidate;
+  }
   for(let step=0;step<7;step++){
     const next=n*n;
     const mul=(a:bigint[],b:bigint[])=>{
@@ -151,19 +176,24 @@ export function liftResidues(r:Ring,system:Polynomial[],p:bigint,monic:number[],
     // block it might exclude only some roots, so leave it unresolved.
     if(!change)return change===false&&m===1?[]:undefined;
     const delta=axes.map(j=>change.slice(j*m,(j+1)*m));
-    // Restoring the separating coordinate t after t -> t+n*delta
-    // subtracts n*delta times each derivative modulo n². This updates
-    // the modulus too and leaves the chosen coordinate exactly t.
+    // Restoring the separating linear form t after t -> t+n*delta
+    // subtracts n*delta times each derivative modulo n². The change
+    // in t is the same linear combination of the four corrections.
+    // The coordinate representatives agree with T only modulo n.
+    // Include their integer carry before applying the differential.
+    const motion=weights?blank().map((_,i)=>{
+      const value=weights.reduce((s,w,j)=>s+BigInt(w)*(map[j][i]+n*delta[j][i]),i===1?-1n:0n);
+      if(value%n)throw new Error('直线提升的分离参数同余校验失败');
+      return mod(value/n,n);
+    }):delta[parameter];
     function update(row:bigint[],correction:bigint[]){
-      const shift=parameter<0?blank():mul(derivative(row),delta[parameter]);
+      const shift=motion?mul(derivative(row),motion):blank();
       return correction.map((v,i)=>mod(row[i]+n*(v-shift[i]),next));
     }
     map=map.map((row,j)=>update(row,delta[j]));
     h=[...update(h,blank()),1n];
     n=next;
-    const result=[h,...map].map(row=>row.map(x=>recover(x,n,p)));
-    if(result.some(row=>row.some(q=>!q)))continue;
-    const [f,...coordinates]=result.map(row=>poly.trim(row.map(q=>q!)));
-    if(verify(r,system,f,coordinates))return decodeFibre(f,coordinates);
+    const candidate=reconstruction();
+    if(candidate)return candidate;
   }
 }

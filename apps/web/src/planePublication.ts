@@ -30,13 +30,15 @@ export function recordSheetLabel(node:Element,mark:SheetLabel){
 
 // Keep only mounted revisions in the scene they belong to. A project switch
 // or a replacement with the same plane ID must invalidate completed proofs.
+export const infinitySheet=Symbol('infinity');
+type SheetId=string|typeof infinitySheet;
 function createSources(){
-  const listeners=new Set<()=>void>(),mounted=new Map<string,PlaneSource>();
+  const listeners=new Set<()=>void>(),mounted=new Map<SheetId,PlaneSource>();
   const changed=()=>listeners.forEach(f=>f());
   return {
-    get:(id:string)=>mounted.get(id),
+    get:(id:SheetId)=>mounted.get(id),
     subscribe(f:()=>void){listeners.add(f);return ()=>{listeners.delete(f);};},
-    attach(id:string,element:SVGSVGElement,width:number,height:number,options:PublicationInfo['options'],idle:()=>boolean,markers?:PlaneSource['markers']){
+    attach(id:SheetId,element:SVGSVGElement,width:number,height:number,options:PublicationInfo['options'],idle:()=>boolean,markers?:PlaneSource['markers']){
       const maxDimension=Math.min(16384,Math.floor(Math.max(width,height)*Math.sqrt(maxPdfPixels/(width*height))));
       const current=()=>mounted.get(id)===source&&element.isConnected&&idle();
       const source:PlaneSource={

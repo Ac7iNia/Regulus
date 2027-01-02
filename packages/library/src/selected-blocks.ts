@@ -1,15 +1,137 @@
 import {mathLimits,type Equation,type ExactComplexInput,type IdealSolution} from '@projective3d/contracts';
 import {selectedField,type CoefficientField} from './equations.ts';
-import {oversizedCoefficient,type Ring} from './ideal.ts';
+import {oversizedCoefficient,type Ring,univariate} from './ideal.ts';
+import {isolatedNonRealDisks} from './isolated-disks.ts';
 import {coefficient,numeric,type Polynomial as P} from './polynomial.ts';
 import {evaluateRows,type Pair,type Row} from './quadratic-values.ts';
-import {add,compare,encode,midpoint,negate,one,scale,trim,type Poly} from './roots.ts';
+import {add,compare,decompose,encode,extensionProduct,isolatedCoordinates,midpoint,negate,one,scale,trim,zero,type Poly} from './roots.ts';
 import {RadicalField,rational} from './selected-field.ts';
 import {selectedPower} from './selected-power.ts';
+import {blockRadicals} from './block-radicals.ts';
+import {SelectedComplexField} from './selected-complex.ts';
 import type {solveIdeal} from './solutions.ts';
 import {quadraticOrder,selectedCoordinates,selectedQuadratic} from './selected-restriction.ts';
 
 type Field=CoefficientField|RadicalField;
+type Product=NonNullable<IdealSolution['nonRealProduct']>;
+
+// Keep the norm's selected disks, not all roots of the rational norm.
+// The first parameter must actually occur as a coordinate. A shifted
+// separator involving a coefficient cannot occupy an original axis.
+function selectedDisks(r:Ring,part:IdealSolution):Product|undefined{
+  if(part.nonRealProduct)return part.nonRealProduct;
+  const layers=part.nonRealIsolation;
+  if(layers?.length!==1||!part.degree||part.degree!==part.supportDegree||
+     !part.nonReal||!part.nonRealReason||part.degree>mathLimits.extendedIsolatedDegreeLimit)return;
+  const [layer]=layers;
+  if(!layer.selection&&!layer.embedding||layer.multiplicity!==1||
+     layer.disks.length!==part.nonReal||part.nonReal+part.roots.length!==part.degree||
+     part.roots.some(t=>t.multiplicity!==1))return;
+  const main=layer.map.findIndex(t=>t.length===2&&t[0]==='0'&&t[1]==='1');
+  if(main<0)return;
+  const map=layer.map.map(row=>{
+    const p:P=new Map();
+    row.forEach((x,k)=>{if(x!=='0')r.append(p,r.names.map((_,j)=>j===main?k:0),coefficient(x));});
+    return r.print(p);
+  });
+  return {axes:[main],map,factors:[[{coefficients:layer.coefficients,multiplicity:1,
+    intervals:part.roots.map(p=>p.interval),disks:layer.disks}]]};
+}
+
+// Each square-free layer gives one slot per root. Check its exponent
+// separately by multiplying all powered layers back to the monic input.
+function independentDisks(r:Ring,part:IdealSolution,axis:number,side:Poly,
+    split:ReturnType<typeof decompose>,supportDegree:number,roots:IdealSolution['roots']):IdealSolution|undefined{
+  const base=selectedDisks(r,part);
+  if(!base||base.map[axis]!=='0'||base.axes.includes(axis)||!part.degree||!part.supportDegree||!part.nonReal||
+     roots.length!==part.roots.length*split.roots.length)return;
+  const degree=part.degree*(side.length-1);
+  if(!Number.isSafeInteger(degree))return;
+  const groups:Product['factors'][number]=[];
+  let reconstructed:Poly=[one];
+  for(const {coefficients,multiplicity,nonReal} of split.factors){
+    const f=coefficients.map(coefficient);
+    if(f.some(oversizedCoefficient)||compare(f.at(-1)!,one))return;
+    for(let k=0;k<multiplicity;k++){
+      r.spend(reconstructed.length*f.length);
+      reconstructed=extensionProduct(reconstructed,f);
+      if(reconstructed.some(oversizedCoefficient))return;
+    }
+    const intervals=split.roots.filter(t=>t.multiplicity===multiplicity)
+      .map(({interval:[a,b]})=>[encode(a),encode(b)] as const);
+    const disks=isolatedNonRealDisks(f,nonReal,r);
+    if(!disks||intervals.length+disks.length!==f.length-1)return;
+    groups.push({coefficients,multiplicity,intervals,disks});
+  }
+  if(add(reconstructed,side.map(negate)).length)return;
+  // The tensor product multiplies local lengths. Only pairs of real
+  // roots are real, since each parameter is an original coordinate.
+  const real=(part.degree-part.nonReal)*split.roots.reduce((n,p)=>n+p.multiplicity,0);
+  if(roots.reduce((n,p)=>n+p.multiplicity,0)!==real)return;
+  const map=base.map.slice();
+  map[axis]=r.names[axis];
+  const value:IdealSolution={status:'finite',basis:[],roots,degree,supportDegree,
+    nonReal:degree-real,nonRealReason:part.nonRealReason,nonRealProduct:{
+      axes:[...base.axes,axis],map,factors:[...base.factors,groups]}};
+  if(JSON.stringify(value).length<=mathLimits.requestBytes)return value;
+}
+
+// An axis occurring in just one original rational univariate equation
+// gives A[Z]/(q). Replacing q by Z recovers A, including nilpotents.
+function independentFactor(r:Ring,equations:readonly Equation[],original:Row[],field:Field,solve:typeof solveIdeal|undefined){
+  for(const axis of r.names.keys()){
+    const used=original.flatMap((p,i)=>[...p.values()].some(t=>t.powers[axis])?[i]:[]);
+    if(used.length!==1)continue;
+    const [index]=used,terms=[...original[index].values()];
+    if(!terms.some(t=>t.powers[axis]>=2)||terms.some(t=>t.value.length!==1||
+      t.powers.some((k,j)=>j===axis?k>mathLimits.extendedIsolatedDegreeLimit:k)))continue;
+    // The full side polynomial can exceed the ordinary ring's degree 64
+    // even when its support is linear. Keep the explicit degree check
+    // above and the shared work meter during monic normalization.
+    const line=r.fork([r.names[axis]]).eliminationRing(),q:P=new Map();
+    for(const t of terms)line.append(q,[t.powers[axis]],t.value[0]);
+    const originalSide=univariate(q,0),side=univariate(line.monic(q),0);
+    r.spend(side.length**2);
+    const isolated=decompose(side);
+    const base=equations.slice();
+    base[index]={degree:1,terms:[{powers:[0,1,2,3].map(j=>Number(j===axis)),coefficient:'1'}]};
+    const part=selectedBlock(r,base,3,field,solve,'extended');
+    if(!part||!part.degree||!part.supportDegree||!part.nonReal||part.roots.some(t=>!t.exact))return;
+    const disks=part.nonRealIsolation||part.nonRealProduct;
+    const supportDegree=part.supportDegree*isolated.factors.reduce((n,t)=>n+t.coefficients.length-1,0);
+    if(disks&&supportDegree>512)return;
+    // Preserve the existing constructible path and its two real signs.
+    if(!disks&&(!part.complexRoots||side.length!==3||isolated.roots.length!==2))return;
+    const compact=blockRadicals(),lift=isolatedCoordinates(isolated.factors,[[zero,one]]);
+    const choices:{value:ExactComplexInput;multiplicity:number}[]=[];
+    for(const {interval:[a,b],multiplicity} of isolated.roots){
+      const value=compare(a,b)?lift(multiplicity,encode(a),encode(b))?.[0]:encode(a);
+      if(!value)return;
+      choices.push({value:compact(value),multiplicity});
+    }
+    const roots:IdealSolution['roots']=[],complexRoots:NonNullable<IdealSolution['complexRoots']>=[];
+    let bytes=0;
+    for(const p of [...part.roots,...part.complexRoots??[]])for(const {value:t,multiplicity} of choices){
+      const real='exact' in p;
+      const coordinates:ExactComplexInput[]='coordinates' in p?p.coordinates.slice():p.exact!.slice();
+      coordinates[axis]=t;
+      if((bytes+=JSON.stringify(coordinates).length)>mathLimits.requestBytes)return;
+      const f=new SelectedComplexField(coordinates),x=f.read(t);
+      r.spend((1+originalSide.length)*f.dimension);
+      const value=originalSide.reduceRight((v,a)=>f.add(f.mul(v,x),f.read(encode(a))),f.read('0'));
+      if(!f.zero(value))return;
+      if(real){
+        let approximation:number[]|null=null;
+        try{approximation=coordinates.map(z=>f.realDisplay(f.read(z)));}catch{/* exact only */}
+        roots.push({...p,multiplicity:p.multiplicity*multiplicity,exact:coordinates as string[],approximation});
+      }else complexRoots.push({coordinates,multiplicity:p.multiplicity});
+    }
+    if(disks)return independentDisks(r,part,axis,side,isolated,supportDegree,roots);
+    if(JSON.stringify([roots,complexRoots]).length>mathLimits.requestBytes)return;
+    return {status:'finite' as const,basis:[],degree:part.degree*2,supportDegree:part.supportDegree*2,
+      nonReal:part.nonReal*2,roots,complexRoots};
+  }
+}
 
 // Every real cubic has a real root. Select one together with the chosen
 // coefficient embedding, then divide out its linear factor in that joint
@@ -35,7 +157,7 @@ function cubicEmbedding(r:Ring,field:CoefficientField,f:Poly[],solve:typeof solv
 // Eliminate graphs over the chosen real embedding. Substituting x=p is
 // an isomorphism of the original quotient, unlike adjoining the radical
 // of an equation in x. Preserve the original rows for a final check.
-export function selectedBlock(r:Ring,equations:readonly Equation[],pivot:number,field:Field,solve:typeof solveIdeal,complexMode?:'tower'|'extended'):IdealSolution|undefined{
+export function selectedBlock(r:Ring,equations:readonly Equation[],pivot:number,field:Field,solve:typeof solveIdeal|undefined,complexMode?:'tower'|'extended'):IdealSolution|undefined{
   const n=r.names.length,axes=r.names.map((_,i)=>i),empty:IdealSolution={status:'empty',roots:[],basis:['1']};
   const component:IdealSolution={status:'component',roots:[],basis:[]};
   function checked(p:Poly){
@@ -109,7 +231,14 @@ export function selectedBlock(r:Ring,equations:readonly Equation[],pivot:number,
       }
     }
     if(!graph){
-      if(reduced||rows.length<2)return;
+      if(reduced||rows.length<2){
+        // Substitution can expose a high degree even in a cubic input.
+        // Only the original rows can certify independence of an axis.
+        if(pivot===3&&complexMode==='extended'&&
+           [...original,...rows].some(p=>[...p.values()].some(t=>t.powers.some(k=>k>4))))
+          return independentFactor(r,equations,original,field,solve);
+        return;
+      }
       rows=echelon();reduced=true;
       if(inconsistent())return empty;
       continue;
@@ -178,7 +307,7 @@ export function selectedBlock(r:Ring,equations:readonly Equation[],pivot:number,
     if(f.length===1)return empty;
   }
   if(complexMode&&f.length>4){
-    const power=selectedPower(r,field,f,axis,graphs,original,complexMode);
+    const power=selectedPower(r,field,f,axis,graphs,original,complexMode,pivot===3?equations:undefined);
     if(power)return power;
   }
   function quotient(a:Poly[],b:Poly[]){
@@ -198,7 +327,7 @@ export function selectedBlock(r:Ring,equations:readonly Equation[],pivot:number,
   }
   const cubic=layers.findIndex(p=>p.length===4);
   if(cubic>=0){
-    if(!('f' in field)||layers.filter(p=>p.length===4).length!==1)return;
+    if(!solve||!('f' in field)||layers.filter(p=>p.length===4).length!==1)return;
     const combined=cubicEmbedding(r,field,layers[cubic],solve);
     if(!combined)return;
     const {joint,t,embed}=combined;

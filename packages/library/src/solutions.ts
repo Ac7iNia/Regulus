@@ -1,19 +1,24 @@
 import {Ring,constant,independent,leading,oversizedCoefficient,univariate} from './ideal.ts';
-import {plus,times,numeric,coefficient,type Rational as Q,type Polynomial as P} from './polynomial.ts';
+import {plus,times,numeric,coefficient,PolynomialBudgetError,type Rational as Q,type Polynomial as P} from './polynomial.ts';
 import {add,certificateParts,compare,difference,decompose,divRem,divide,encode,extensionProduct,isolatedCoordinates,midpoint,negate,one,trim,valueAt,zero,type Interval,type Poly} from './roots.ts';
 import {mathLimits,type IdealSolution,type Equation,type GeometryValue,type ConstructionResult,type DisplayVector3,type HomogeneousInput} from '@projective3d/contracts';
-import {rationalScalar} from './coordinate-frame.ts';
-import {planarComponents,separateCurve,splitSystem,worldEquation,type CurvePair} from './common-surface.ts';
+import {hasFrameShape,rationalScalar} from './coordinate-frame.ts';
+import {linearComponent,planarComponents,separateCurve,splitSystem,worldEquation,type CurvePair} from './common-surface.ts';
 import {CoefficientField,equationOf,isAlgebraicEquation,selectedField} from './equations.ts';
 import {selectedBlock} from './selected-blocks.ts';
+import {selectedChart} from './selected-coupled.ts';
 import {signAtRoot} from './research-finite.ts';
 import {squareFree} from './research-interval.ts';
-import {deepComplex,finiteBlocks,finiteCone,orderedGraph} from './finite-blocks.ts';
+import {deepComplex,finiteBlocks,finiteCone,orderedGraph,sourceFibres,sparseAxis,sparseBlocks} from './finite-blocks.ts';
+import {complexFibres} from './complex-fibres.ts';
+import {graphPriority} from './primary-cone.ts';
+import {withProductIsolation} from './complex-product.ts';
 import {densePowerTrace,traceQuotient} from './trace-quotient.ts';
-import {primaryDecomposition,type Decomposition} from './primary-ideal.ts';
+import {primaryDecomposition,primarySystem,type Decomposition} from './primary-ideal.ts';
+import {checkGenerators} from './ag-basis.ts';
 import {outside,residualIdeal,type ComponentIdeals} from './residual-ideal.ts';
-import {gradedCurveIdeal,transportedCurve} from './common-curve-ideal.ts';
-import {assignInfinityLengths,liftChartPoints} from './infinity-layers.ts';
+import {gradedCurveIdeal,productGraphCurve,sparseGraphCurve,transportedCurve} from './common-curve-ideal.ts';
+import {assignGradedInfinity,assignInfinityLengths,liftChartPoints} from './infinity-layers.ts';
 import {coefficientModel} from './infinity-coefficients.ts';
 import {standardBoxes} from './ag-invariants.ts';
 import {rational} from './selected-field.ts';
@@ -62,25 +67,82 @@ function quotientAlgebra(r:Ring,basis:P[],lm:number[][]){
   return {radical,characteristic};
 }
 type SolveOptions={deep?:boolean;complex?:'tower'|'extended'};
-function blockSolver(options:SolveOptions){
+function blockSolver(options:SolveOptions,liftSource?:()=>boolean){
   return (r:Ring,b:P[]):IdealSolution=>{
     const solved=(options.deep&&r.names.length>1?traceQuotient(r,b):undefined)??solveFinite(r,b,options,undefined,true);
-    return options.complex?deepComplex(solved,{mode:options.complex,ring:r}):solved;
+    return options.complex?deepComplex(solved,{mode:options.complex,ring:r,liftSource},b):solved;
   };
 }
 export function solveIdeal(ring:Ring,system:P[],options:SolveOptions&{exclude?:ComponentIdeals;decompose?:boolean|'extended'}={}):IdealSolution&{decomposition?:Decomposition}{
+  const original=system;
+  try{
+    checkGenerators(ring,system);
+    if(options.exclude!==undefined&&!Array.isArray(options.exclude))throw new Error('排除理想生成元列表无效');
+  }catch(error){
+    if(!(error instanceof Error)||error.constructor!==Error)throw error;
+    const reason=error.message;
+    return {status:'unresolved',basis:[],roots:[],reason,...options.decompose&&{
+      decomposition:{field:'Q',complete:false,components:[],reason}
+    }};
+  }
   if(options.exclude?.length){
     try{system=residualIdeal(ring,system,options.exclude).residual;}
     catch(error){return {status:'unresolved',basis:[],roots:[],reason:error instanceof Error?error.message:'剩余理想未认证'};}
   }
+  const extended=options.decompose==='extended';
+  const high=(p:P)=>{
+    for(const t of p.values())if(t.powers.reduce((a,b)=>a+b,0)>64)return true;
+    return false;
+  };
+  const sparse=system.some(high);
+  if(extended||sparse&&!options.decompose){
+    let basis:string[]=[],decomposition:Decomposition|undefined;
+    const result=(v:IdealSolution)=>decomposition?{...v,decomposition}:v;
+    const unresolved=(reason?:string)=>result({status:'unresolved',basis,roots:[],reason});
+    try{
+      const primary=extended?primarySystem(ring,system,{extended:true}):undefined;
+      decomposition=primary?.decomposition;
+      const graded=ring.fork(ring.names,'grevlex');
+      const r=primary?.r??graded.sparseBasisRing(graphPriority(graded,system));
+      const initial=primary?primary.initial:r.basis(system);
+      if(!initial)return unresolved(decomposition?.reason);
+      basis=initial.map(p=>r.print(p));
+      if(initial.some(constant))return result({status:'empty',basis,roots:[]});
+      const heads=initial.map(p=>r.leading(p).powers);
+      if(r.names.some((_,j)=>!heads.some(p=>p[j]&&p.every((x,i)=>!x||i===j))))
+        return result({status:'component',basis,roots:[]});
+      const cone=finiteCone(r,initial,system);
+      if(cone)return result(cone);
+      const next={deep:options.deep,complex:options.complex};
+      if(!initial.some(high))return result(solveIdeal(ring,sparse?initial:system,next));
+      if(!options.deep)return unresolved('稀疏有限商超出求根预算');
+      // A sparse input may have a tiny support and arbitrarily thick
+      // nilpotents. Do not allocate a dense row before bounding its degree.
+      const blocks=sparseBlocks(r,initial,(part,rows)=>solveIdeal(part,rows,next));
+      if(blocks)return result(blocks);
+      const finite=r.names.length===1?
+        sparseAxis(r,initial,(part,rows)=>solveFinite(part,rows,next,undefined,true)):traceQuotient(r,initial,system);
+      if(!finite)return unresolved('稀疏有限商超出求根预算');
+      return result(deepComplex(finite,options.complex&&{mode:options.complex,ring:r},system));
+    }catch(error){
+      if(!(error instanceof PolynomialBudgetError)&&(!(error instanceof Error)||error.constructor!==Error))throw error;
+      return unresolved(error.message);
+    }
+  }
   if(options.decompose){
     const solved=solveIdeal(ring,system,{...options,exclude:undefined,decompose:false});
-    return {...solved,decomposition:primaryDecomposition(ring,system,{extended:options.decompose==='extended'})};
+    return {...solved,decomposition:primaryDecomposition(ring,system)};
   }
+  const source=system;
+  const fallback=options.deep&&options.complex==='extended'&&!options.exclude?.length&&ring.names.length>1&&source.length===ring.names.length?
+    sourceFibres(ring,source,blockSolver(options)):undefined;
+  const liftSource=fallback?.liftSource;
+  const finish=(v:IdealSolution)=>options.deep&&options.complex==='extended'?
+    withProductIsolation(ring,source,fallback?.restore(v)??v):v;
   if(ring.names.length>1){
     const graded=ring.fork(ring.names,'grevlex');
     const powers=options.deep&&densePowerTrace(graded,system);
-    if(powers)return deepComplex(powers,options.complex&&{mode:options.complex,ring:graded});
+    if(powers)return finish(deepComplex(powers,options.complex&&{mode:options.complex,ring:graded},original));
     const initial=graded.basis(system);
     const heads=initial.map(p=>graded.leading(p).powers);
     if(initial.some(constant))return {status:'empty',roots:[],basis:['1']};
@@ -91,18 +153,27 @@ export function solveIdeal(ring:Ring,system:P[],options:SolveOptions&{exclude?:C
     const cone=finiteCone(graded,initial);
     if(cone)return cone;
     if(options.deep){
-      const graph=options.complex&&orderedGraph(graded,system,blockSolver(options),options.complex);
-      if(graph)return graph;
+      if(options.complex&&system.some(p=>[...p.values()].some(t=>t.powers.some(k=>k>6)))){
+        const solve=blockSolver(options);
+        // A direct triangular result already tried the original fibres.
+        // Keep the remaining fuel for isolation instead of trying them
+        // a second time through the fallback for transformed systems.
+        const fibres=options.complex==='extended'&&complexFibres(graded,system,solve);
+        if(fibres)return withProductIsolation(ring,source,fibres);
+        const graph=orderedGraph(graded,system,solve);
+        if(graph)return finish(graph);
+      }
       const trace=traceQuotient(graded,initial,system);
-      if(trace)return deepComplex(trace,options.complex&&{mode:options.complex,ring:graded});
+      if(trace)return finish(deepComplex(trace,options.complex&&{mode:options.complex,ring:graded,liftSource},original));
     }
     ring=ring.fork(ring.names,'lex');
     system=initial;
   }
-  const result=solveFinite(ring,system,options);
-  return options.deep?deepComplex(result,options.complex&&{mode:options.complex,ring}):result;
+  const result=solveFinite(ring,system,options,undefined,false,liftSource);
+  return options.deep?finish(deepComplex(result,options.complex&&{mode:options.complex,ring,liftSource},original)):result;
 }
-function solveFinite(ring:Ring,system:P[],options:SolveOptions,original?:NonNullable<ReturnType<typeof quotientAlgebra>>,reduced=false):IdealSolution{
+function solveFinite(ring:Ring,system:P[],options:SolveOptions,original?:NonNullable<ReturnType<typeof quotientAlgebra>>,reduced=false,
+    liftSource?:()=>boolean):IdealSolution{
   const basis=reduced?system:ring.basis(system),basisText=basis.map(p=>ring.print(p));
   const result:IdealSolution={status:'unresolved',basis:basisText,roots:[]};
   if(basis.some(constant))return {...result,status:'empty'};
@@ -111,7 +182,7 @@ function solveFinite(ring:Ring,system:P[],options:SolveOptions,original?:NonNull
   const lm=basis.map(p=>leading(p).powers);
   if(ring.names.some((_,j)=>!lm.some(p=>p[j]&&p.every((x,i)=>!x||i===j))))return {...result,status:'component'};
   if(!original){
-    const blocks=finiteBlocks(ring,basis,!!options.deep,blockSolver(options));
+    const blocks=finiteBlocks(ring,basis,!!options.deep,blockSolver(options,liftSource));
     if(blocks)return blocks;
   }
   const n=ring.names.length;
@@ -235,65 +306,6 @@ function homogeneousRelations(residual:readonly Equation[],deep:boolean){
   return ring.basis(forms).filter(p=>p.size<=48&&leading(p).powers.reduce((a,b)=>a+b,0)<=6).slice(0,12);
 }
 
-// Project the homogeneous cone onto two coordinates u,v. A projective
-// point maps to a line, whereas a non-planar curve projects dominantly.
-// Lex division over Q(u,v) inverts only leading coefficients of the
-// other two variables. Saturating by them contracts that ideal back to
-// Q[x,y,z,w], without vertical components or any isolated points.
-function projectedCurve(residual:readonly Equation[],surface:Equation|undefined,deep:boolean,known:CurvePair[]){
-  if(residual.length<3||!deep&&residual.some(e=>e.degree>6||e.terms.length>48))return;
-  const names=['x','y','z','w'];
-  const ring=new Ring(names);
-  function polynomial(e:Equation){
-    const p:P=new Map();
-    for(const t of e.terms)ring.append(p,[...t.powers],coefficient(t.coefficient));
-    return p;
-  }
-  let forms=residual.map(polynomial);
-  if(surface)forms=outside(ring,forms,polynomial(surface));
-  // A known planar component can dominate the same projection as a
-  // hidden space curve. Remove its whole ideal before projecting.
-  for(const pair of known)forms=outside(ring,forms,...pair.map(polynomial));
-  const basis=ring.basis(forms);
-  if(!basis.length||basis.some(p=>independent(p,2)))return;
-  if(![0,1].every(j=>basis.some(p=>{
-    const powers=leading(p).powers;
-    return powers[j]>0&&!powers[1-j];
-  })))return;
-  const guards=new Map<string,P>();
-  for(const p of basis){
-    const [a,b]=leading(p).powers;
-    const h:P=new Map(),row:Poly=[];
-    let degree:number|undefined;
-    for(const {powers:[x,y,u,v],value} of p.values())if(x===a&&y===b){
-      degree??=u+v;
-      if(degree!==u+v)throw new Error('射影投影首系数必须齐次');
-      while(row.length<=u)row.push(zero);
-      row[u]=value;
-    }
-    // The open set of a binary form depends only on its support. Retain
-    // v=0 when dehomogenizing at v=1 drops any power of that factor.
-    const reduced=squareFree(row),d=reduced.length-1+Number(row.length-1<degree!);
-    reduced.forEach((q,i)=>ring.append(h,[0,0,i,d-i],q));
-    if(!constant(h))guards.set(ring.print(h),h);
-  }
-  let saturated=basis;
-  for(const guard of guards.values())saturated=outside(ring,saturated,guard);
-  const graded=ring.fork(names,'grevlex');
-  const degree=(p:P)=>graded.leading(p).powers.reduce((a,b)=>a+b,0);
-  const generators:P[]=[];
-  let reducers:P[]=[];
-  for(const p of graded.basis(saturated).sort((a,b)=>degree(a)-degree(b))){
-    if(!graded.divide(p,reducers).r.size)continue;
-    generators.push(p);
-    reducers=graded.basis(generators);
-  }
-  if(generators.length<2||generators.length>6)return;
-  if(deep&&forms.some(p=>graded.divide(p,reducers).r.size))
-    throw new Error('饱和所得曲线未通过原方程回代');
-  return generators.map(p=>({degree:degree(p),terms:[...p.values()].map(({powers,value})=>({powers,coefficient:encode(value)}))}));
-}
-
 // Disjoint strata W=1, W=0 and X=1, W=X=0 and Y=1, and the last
 // coordinate point. Multiplicities at infinity refer to the slice only.
 export function intersectSystem(inputs:readonly GeometryValue[]):ConstructionResult{
@@ -303,10 +315,19 @@ export function intersectDeep(inputs:readonly GeometryValue[],complex:'tower'|'e
   return intersectEquations(inputs.flatMap(equationsOf),{deep:true,complex});
 }
 export function intersectEquations(equations:readonly Equation[],options:SolveOptions={}):ConstructionResult{
+  // Every stratum below is a world chart. A rational frame needs the
+  // same pullback as an algebraic frame: its fourth weight is not W.
+  if(equations.some(e=>e.frame!==undefined)){
+    try{
+      if(equations.some(e=>e.frame!==undefined&&!hasFrameShape(e.frame)))throw new Error('标架需要四个齐次顶点');
+      equations=equations.map(worldEquation);
+    }catch(error){
+      return {status:'unsupported',reason:error instanceof Error?error.message:'未通过换基核验'};
+    }
+  }
   if(equations.some(isAlgebraicEquation)){
     try{
-      const residual=equations.map(worldEquation);
-      if(!residual.some(isAlgebraicEquation))return intersectEquations(residual,options);
+      const residual=equations.slice();
       const sources=residual.flatMap(e=>e.terms.map(t=>t.coefficient));
       const field=options.deep?selectedField(sources):new CoefficientField(sources);
       const {charts,points,sectionDisplay}=solveCharts(residual,undefined,undefined,[],field,options);
@@ -314,15 +335,18 @@ export function intersectEquations(equations:readonly Equation[],options:SolveOp
         display:sectionDisplay.filter((p):p is DisplayVector3=>!!p)};
     }catch(error){return {status:'unsupported',reason:error instanceof Error?error.message:String(error)};}
   }
-  const transported=options.deep&&transportedCurve(equations);
-  if(transported){
-    const {charts,points,sectionDisplay}=solveCharts(transported.isolated,undefined,undefined,[],undefined,options);
+  const product=options.deep?productGraphCurve(equations):undefined;
+  const graph=options.deep&&(product??transportedCurve(equations)??sparseGraphCurve(equations));
+  if(graph)try{
+    const parts=product?.planes?linearComponent(equations,product.planes):undefined;
+    const {charts,points,sectionDisplay}=solveCharts(graph.isolated??product?.residual??equations,
+      undefined,undefined,graph.isolated?[]:[graph.generators],undefined,options);
     if(charts.every(c=>c.status==='finite'||c.status==='empty')){
-      const system={charts,points,commonCurveGenerators:transported.generators};
+      const system={...parts,charts,points,commonCurveGenerators:graph.generators};
       return {status:'valid',value:{kind:'pointSet',points:[],system},sectionDisplay,
         display:sectionDisplay.filter((p):p is DisplayVector3=>!!p)};
     }
-  }
+  }catch{/* Preserve the general factor and saturation path. */}
   const initial=options.deep?solveCharts(equations,undefined,undefined,[],undefined,options):undefined;
   if(initial){
     // If every disjoint stratum is finite, no positive-dimensional
@@ -364,10 +388,13 @@ export function intersectEquations(equations:readonly Equation[],options:SolveOp
     }
   }
   let commonCurveGenerators:Equation[]|undefined;
-  if((options.deep||!curves.length)&&solved.charts.some(c=>c.status==='component')){
+  // A sparse intermediate may exceed the ordinary chart degree before
+  // the solver can even report positive dimension. The homogeneous
+  // extraction independently proves dimension and containment.
+  const small=!curves.length&&residual.every(e=>e.degree<=6&&e.terms.length<=48);
+  if(options.deep?remaining():small&&solved.charts.some(c=>c.status==='component')){
     try{
-      const generators=(options.deep&&!split&&!curves.length?gradedCurveIdeal(residual):undefined)
-        ??projectedCurve(residual,split?.common,!!options.deep,curves);
+      const generators=gradedCurveIdeal(residual,split?.common,curves);
       if(generators){
         solved=solveCharts(residual,split?.common,undefined,[...curves,generators],undefined,options);
         // Twisted cubics require three independent quadrics. Never expose
@@ -455,15 +482,16 @@ function chartComponents(surface:Equation|undefined,guard:Equation|undefined,
   return groups;
 }
 
+const infinityAxes=(pivot:number)=>[...'xyzw'].filter((_,i)=>i!==pivot);
 // A disjoint infinity stratum has set earlier coordinates equal to zero.
 // That quotient need not retain nilpotents transverse to the stratum. In
 // the full pivot=1 chart, subtract the length on its open complement.
 // Saturation deletes whole local factors, preserving their original lengths.
 function infinityLength(solution:IdealSolution,pivot:number,residual:readonly Equation[],surface:Equation|undefined,
-    guard:Equation|undefined,curves:readonly (readonly Equation[])[],field?:ReturnType<typeof selectedField>,mode?:SolveOptions['complex']){
+    guard:Equation|undefined,curves:readonly (readonly Equation[])[],field?:ReturnType<typeof selectedField>,mode?:SolveOptions['complex'],work?:Ring){
   if(!solution.degree||!solution.supportDegree)return;
   const model=field&&coefficientModel(field);
-  const names=[...'xyzw'].filter((_,i)=>i!==pivot),r=new Ring([...names,...model?.names??[]],'grevlex');
+  const names=infinityAxes(pivot),r=work??new Ring([...names,...model?.names??[]],'grevlex');
   function patch(e:Equation){
     const p:P=new Map();
     for(const t of e.terms){
@@ -474,8 +502,9 @@ function infinityLength(solution:IdealSolution,pivot:number,residual:readonly Eq
     return p;
   }
   const system=residual.map(patch),exclude=chartComponents(surface,guard,curves,patch);
+  if(!pivot&&!model&&!exclude.length&&assignGradedInfinity(r,system,solution))return;
   if(model)system.push(...model.equations(r));
-  const basis=exclude.length?residualIdeal(r,system,exclude).residual:r.basis(system);
+  const basis=exclude.length?residualIdeal(r,system,exclude).residual:r.sparseBasisRing().basis(system);
   function length(forms:P[]){
     const {rank,degree}=standardBoxes(r,forms);
     if(rank>0||degree>BigInt(Number.MAX_SAFE_INTEGER))throw new Error('局部长度未能认证');
@@ -520,8 +549,10 @@ function solveCharts(residual:readonly Equation[],surface:Equation|undefined,gua
     try{
       if(field){
         const block=options.deep?selectedBlock(ring,residual,pivot,field,solveIdeal,options.complex):undefined;
-        solution=block??solveAlgebraicChart(ring.names,residual,pivot,field instanceof CoefficientField?
+        const legacy=()=>solveAlgebraicChart(ring.names,residual,pivot,field instanceof CoefficientField?
           field:new CoefficientField(residual.flatMap(e=>e.terms.map(t=>t.coefficient))));
+        solution=block??(pivot===3&&options.deep&&options.complex==='extended'?
+          selectedChart(ring,residual,field,legacy):legacy());
       }
       else{
         const system=residual.map(e=>affinePolynomial(ring,e,pivot));
@@ -563,6 +594,29 @@ function solveCharts(residual:readonly Equation[],surface:Equation|undefined,gua
     }
     try{infinityLength(c,i-1,residual,surface,guard,curves,field,options.complex);}
     catch{/* An unavailable local length must never replace the certified slice. */}
+  }
+  // Four equations can describe a non-complete intersection even on
+  // the lightweight curve/curve path. Only enrich existing roots after
+  // all charts are solved. A failed optional lift cannot reorder points,
+  // change their slice multiplicities or spend the remaining reserve.
+  if(!options.deep&&!field&&residual.length===4)for(const [i,c] of charts.entries()){
+    if(c.status!=='finite'||!c.degree||!c.supportDegree)continue;
+    if(!i){
+      c.projectiveLength=c.degree;
+      for(const p of [...c.roots,...c.complexRoots??[]])p.localMultiplicity=p.multiplicity;
+      continue;
+    }
+    const r=new Ring(infinityAxes(i-1),'grevlex');
+    try{
+      const copy=structuredClone(c);
+      r.optional(400000,()=>infinityLength(copy,i-1,residual,surface,guard,curves,undefined,undefined,r));
+      if(copy.projectiveLength)c.projectiveLength=copy.projectiveLength;
+      copy.roots.forEach((p,j)=>{if(p.localMultiplicity)c.roots[j].localMultiplicity=p.localMultiplicity;});
+      c.complexRoots?.forEach((p,j)=>{
+        const m=copy.complexRoots?.[j]?.localMultiplicity;
+        if(m)p.localMultiplicity=m;
+      });
+    }catch{/* Leave the certified slice intact. */}
   }
   return {charts,points,sectionDisplay};
 }

@@ -1,4 +1,5 @@
 import {centerPicker,specialPicker,isTetraLocus} from './toolShelf.ts';
+import {curveCandidates,curveDescriptor} from './curveTools.ts';
 import {polarities} from './polarity.ts';
 import {matchingTool,personalChoices} from './personalDispatch.ts';
 import {expandMemberWildcards} from './memberWildcards.ts';
@@ -15,7 +16,7 @@ export const libraries=[basic.BASIC_IMPORT];
 const hiddenCubicTools=new Set(['CubicPoint','CubicPointPair','CubicQuadric']);
 export const tools=basic.tools.filter(t=>!hiddenCubicTools.has(t.id));
 const specialTool:basic.ToolDescriptor={...specialPicker,command:specialPicker.id,group:'polyhedron',kind:'tetrahedron',inputs:['point','point','point'],fields:['类型']};
-export const descriptor=(id:string)=>id===specialPicker.id?specialTool:basic.descriptor(id);
+export const descriptor=(id:string)=>id===specialPicker.id?specialTool:curveDescriptor(id)??basic.descriptor(id);
 // The unnumbered picker resolves to one of the original named tools only on confirmation.
 export const tetraCenters=tetrahedronTools.filter(t=>t.group==='tetrahedron'&&t.kind==='point'&&
   (t.inputs.length===1&&t.inputs[0]==='tetrahedron'||t.inputs.length===4&&t.inputs.every(k=>k==='point')));
@@ -28,7 +29,7 @@ export function toolCandidates(id:string){
   if(id==='Polarity')return polarities;
   if(id==='IdealPoint')return [...basic.toolCandidates(id),...basic.toolCandidates('CubicIdealPoint')];
   if(id===centerPicker.id)return tetraFeatures;
-  return basic.toolCandidates(id);
+  return curveCandidates(id)??basic.toolCandidates(id);
 }
 export const hasLibrary=(imports:readonly LibraryImport[]|undefined,library:LibraryImport)=>!!imports?.some(i=>sameLibrary(i,library));
 export const createMetadataRegistry=basic.createMetadataRegistry;

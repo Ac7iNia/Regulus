@@ -96,25 +96,30 @@ export function pivotCharts(a:Term[][],b:Term[][],rank:number,ids:string[],alloc
     if((storage-=s.length+2)<0)throw budget();
     return s;
   };
-  function finish(rows:Row[],selected:Map<number,number>,d:P){
-    const id=key(d);
+  function finish(rows:Row[],selected:Map<number,number>,d:P,divisors?:P[]){
+    const conditions=new Map<string,P>();
+    for(const p of new Set(divisors??[d]))if(!constant(p))conditions.set(key(p),p);
+    const id=[...conditions.keys()].sort().join(';')||'1';
     if(finished.has(id))return;
     finished.add(id);
-    const condition=id==='1'?'':check(print(ring.monic(d))+'≠0');
+    const condition=[...conditions.values()].map(p=>check(print(ring.monic(p))+'≠0')).join(', ');
     const free=Array.from({length:n},(_,j)=>j).filter(j=>!selected.has(j));
     // Count the rectangular array itself, including explicit zeros.
     storage-=n*rhs*2;
     if(rhs*free.length>storage/4||charts.length>=128)throw budget();
     const names=Array.from({length:rhs*free.length},()=>check(allocate()));
-    const cache=new Map<P,string>();
-    function ratio(p:P|undefined,negative=false){
+    const caches=new Map<P,Map<P,string>>();
+    function ratio(i:number,p:P|undefined,negative=false){
       if(!p)return '0';
+      const divisor=divisors?.[i]??d;
+      const cache=caches.get(divisor)??new Map<P,string>();
+      caches.set(divisor,cache);
       let text=cache.get(p);
       if(text===undefined){
-        if(constant(d))text=print(exact(p,d));
+        if(constant(divisor))text=print(exact(p,divisor));
         else{
-          const {q:[v],r}=ring.divide(p,[d]);
-          text=r.size?'('+print(p)+')/('+print(d)+')':print(v);
+          const {q:[v],r}=ring.divide(p,[divisor]);
+          text=r.size?'('+print(p)+')/('+print(divisor)+')':print(v);
         }
         cache.set(p,text);
       }
@@ -123,12 +128,80 @@ export function pivotCharts(a:Term[][],b:Term[][],rank:number,ids:string[],alloc
       return check(text);
     }
     const pivots=Array.from({length:n},(_,j)=>selected.get(j));
-    const particular=pivots.map(i=>Array.from({length:rhs},(_,k)=>i===undefined?'0':ratio(rows[i].get(n+k))));
+    const particular=pivots.map(i=>Array.from({length:rhs},(_,k)=>i===undefined?'0':ratio(i,rows[i].get(n+k))));
     const directions=pivots.map((i,j)=>i===undefined?[{j:free.indexOf(j),s:'1'}]:
-      free.flatMap((column,k)=>rows[i].has(column)?[{j:k,s:ratio(rows[i].get(column),true)}]:[]));
+      free.flatMap((column,k)=>rows[i].has(column)?[{j:k,s:ratio(i,rows[i].get(column),true)}]:[]));
     const chart=affineChart(condition,particular,directions,names,expanded);
     if(chart.vector)for(const s of chart.vector)expanded-=s.length+2;
     charts.push(chart);
+  }
+  // Classify accepts only real coefficient matrices and real parameters.
+  // On a consistent rank-r stratum, columns J span [A|B] exactly where
+  // det(A_J^T A_J) != 0. One such condition combines ALL row choices
+  // for J by Cauchy-Binet. Solving the normal equations is exact here:
+  // the residual belongs to span(A_J) and is orthogonal to that span.
+  // The remaining n-r coordinates stay independent for each RHS.
+  function gramCover(){
+    if(charts.length||rank<2||initial.length<Math.max(10,2*rank))return false;
+    const active=[...new Set(initial.flatMap(row=>[...row.keys()].filter(j=>j<n)))].sort((a,b)=>a-b);
+    if(active.length<rank)return false;
+    let count=1;
+    for(let j=1;j<=Math.min(rank,active.length-rank);j++){
+      count=count*(active.length-j+1)/j;
+      if(count>128)return false;
+    }
+    type Plan={rows:Row[];selected:Map<number,number>;divisors:P[]};
+    const plans:Plan[]=[];
+    function prepare(){
+      const gram=Array.from({length:n},():Row=>new Map());
+      for(const row of initial)for(const [i,x] of row)if(i<n)for(const [j,y] of row)if(j>=i){
+        const p=ring.sum(gram[i].get(j)??zero,ring.mul(x,y));
+        if(p.size){
+          gram[i].set(j,p);
+          if(j<n)gram[j].set(i,p);
+        }else{
+          gram[i].delete(j);
+          if(j<n)gram[j].delete(i);
+        }
+      }
+      function select(columns:number[],start:number):void{
+        if(columns.length<rank){
+          for(let j=start;j<=active.length-rank+columns.length;j++)select([...columns,active[j]],j+1);
+          return;
+        }
+        const rest=new Set(columns),selected=new Map<number,number>(),divisors:P[]=[],rows:Row[]=[];
+        // Orthogonal groups of columns yield independent Gram blocks.
+        // Keep their local denominators instead of expanding the product.
+        for(const j of columns)if(rest.delete(j)){
+          const block=[j];
+          for(const k of block)for(const h of gram[k].keys())if(rest.delete(h))block.push(h);
+          let current=block.map(k=>gram[k]),d=one;
+          for(const [i,column] of block.entries()){
+            const p=current[i].get(column);
+            if(!p)return;
+            current=step(current,{row:i,column,p},d);
+            d=p;
+          }
+          for(const [i,k] of block.entries()){
+            selected.set(k,rows.length);
+            divisors.push(d);
+            rows.push(current[i]);
+          }
+        }
+        plans.push({rows,selected,divisors});
+      }
+      select([],0);
+    }
+    try{ring.optional(300000,prepare);}
+    catch(error){
+      if(error instanceof Error&&/预算|过大|上限|过多/.test(error.message))return false;
+      throw error;
+    }
+    for(const {rows,selected,divisors} of plans){
+      finish(rows,selected,one,divisors);
+      if(finished.has('1'))break;
+    }
+    return charts.length>0;
   }
   // For two parameters, try opposite pivot orders before enumerating
   // charts. Homogeneous final minors with no common projective zero cover
@@ -176,7 +249,7 @@ export function pivotCharts(a:Term[][],b:Term[][],rank:number,ids:string[],alloc
       if(finished.has('1'))return;
     }
   }
-  if(!binaryCover())walk(initial,new Map(),one);
+  if(!binaryCover()&&!gramCover())walk(initial,new Map(),one);
   const global=charts.find(c=>!c.condition);
   if(global)return [global];
   if(charts.length===1)charts[0].condition='';

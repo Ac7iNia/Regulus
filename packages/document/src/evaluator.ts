@@ -59,6 +59,15 @@ function combinedPrecision(inputs:readonly (NumericCertificate|undefined)[],loca
   return result;
 }
 
+// A nonzero span is the relevant scale even for subnormal f32 samples.
+// Only a constant coordinate can use the previous absolute tolerance,
+// and even then a tiny nonzero offset must not disappear altogether.
+function losesAxis(low:number,high:number,error:number){
+  if(!error)return false;
+  const scale=high===low?Math.min(Math.abs(low),1e-8):high-low;
+  return error>scale*1e-6;
+}
+
 export class IncrementalEvaluator {
   // The evaluator, its last revision, and recentMeshes can all own the same
   // immutable mesh. Only freshly allocated outgoing storage is transferable.
@@ -67,10 +76,14 @@ export class IncrementalEvaluator {
     function copy(map:SampledMap){
       const existing=copies.get(map);
       if(existing)return existing;
-      let vertices:Float32Array<ArrayBuffer>|Float64Array<ArrayBuffer>=map.preserveVertexPrecision?
-        new Float64Array(map.vertices):new Float32Array(map.vertices);
-      const normals=new Float32Array(map.normals);
-      const indices=new Uint32Array(map.indices);
+      // Copy directly from the indexed storage. A typed-array constructor
+      // taking an ordinary array can first materialize its entire iterator.
+      let vertices=map.preserveVertexPrecision?
+        new Float64Array(map.vertices.length):new Float32Array(map.vertices.length);
+      const normals=new Float32Array(map.normals.length),indices=new Uint32Array(map.indices.length);
+      vertices.set(map.vertices);
+      normals.set(map.normals);
+      indices.set(map.indices);
       // Imported display coordinates outside f32 range retain their old
       // structured-clone representation instead of acquiring infinities.
       for(let i=0;i<vertices.length;i++)if(!Number.isFinite(vertices[i]))return map;
@@ -89,7 +102,7 @@ export class IncrementalEvaluator {
           // remote components. Test the same rounding budget on each
           // side of that gap. Do not promote a whole connected mesh just
           // because a nearly repeated vertex rounds to its neighbour.
-          let lost=error>Math.max(1e-8,high-low)*1e-6;
+          let lost=losesAxis(low,high,error);
           if(!lost&&error>0&&high>low){
             const mid=(low+high)/2;
             let left=low,right=high,leftError=0,rightError=0;
@@ -99,8 +112,7 @@ export class IncrementalEvaluator {
               else{right=Math.min(right,v);rightError=Math.max(rightError,delta);}
               if(right-left<=(high-low)/2)break;
             }
-            lost=right-left>(high-low)/2&&(leftError>Math.max(1e-8,left-low)*1e-6||
-              rightError>Math.max(1e-8,high-right)*1e-6);
+            lost=right-left>(high-low)/2&&(losesAxis(low,left,leftError)||losesAxis(right,high,rightError));
           }
           // A midpoint partition cannot distinguish three evenly spaced
           // islands or two fine patches connected by very long triangles.
@@ -126,7 +138,8 @@ export class IncrementalEvaluator {
             }
           }
           if(lost){
-            vertices=new Float64Array(map.vertices);
+            vertices=new Float64Array(map.vertices.length);
+            vertices.set(map.vertices);
             break;
           }
         }
@@ -379,7 +392,7 @@ export class IncrementalEvaluator {
     // A point index refers to a particular ordered root list. A new chart
     // order, changed domain or multiplicity would silently retarget its children.
     const record=(v:unknown)=>JSON.stringify(v,(key,item)=>key==='approximation'?undefined:item);
-    for(const key of ['regionDomain','section','system','surfaceSection','cubic','isogonalSurface','isoconjugation','quartic','septic','simsonEnvelope'] as const){
+    for(const key of ['quadricSystem','regionDomain','section','system','surfaceSection','cubic','isogonalSurface','isoconjugation','quartic','septic','simsonEnvelope'] as const){
       if(value[key]&&record(value[key])!==record(checked.value[key]))
         throw new Error('重建的交集或参数域与原结果不一致');
     }
@@ -738,6 +751,9 @@ export class IncrementalEvaluator {
       if(interrupted)result={status:'unsupported',reason:interrupted};
       else if(definition.worksheet?.unavailable)result={status:'blocked',reason:'工作表来源缺失, 已过期或暂时无法投射'};
       else if (!tool) result = { status: 'unsupported', reason: `缺少工具库 ${definition.tool.package}@${definition.tool.version}` };
+      else if(inputs.some((r,i)=>r?.status==='valid'&&r.value.reducedQuarticLocus&&tool.inputs[i]!==r.value.kind&&
+        !(definition.tool.package==='projective3d.basic'&&/^Locus(Point|Line|Plane)From/.test(definition.tool.name))))
+        result={status:'blocked',reason:'极空间维数已改变, 请按实际类型提取对象'};
       else if(inputs.some(i=>i?.status==='valid'&&!acceptsValue(tool,i.value)))
         result={status:'unsupported',reason:tool.acceptsNumeric?'此构造需要经精度检查的数值输入':'此构造需要精确输入, 不能使用当前数值结果'};
       else if(tool.evaluateGraph&&inputs.some(i=>i?.status==='valid'&&(i.value.regionDomain||i.value.simsonEnvelope?.sourceDomain)))

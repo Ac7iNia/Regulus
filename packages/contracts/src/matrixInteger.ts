@@ -11,3 +11,31 @@ export function matrixInteger(s:string){
   }
   return x>=134217728?NaN:negative?-x:x;
 }
+
+// Canonical wire labels for bounded integer numerators sharing one positive
+// denominator. Signed orthogonal factors repeat both signs of the first entry.
+// Keep the common pair directly, and intern other values only for this call.
+export function matrixQuotients(denominator:bigint,first:number){
+  if(denominator<=0n)throw new Error('矩阵分母需要正整数');
+  const extra=new Map<number,string>();
+  function reduced(x:number){
+    if(!Number.isSafeInteger(x))throw new Error('矩阵元素需要精确整数');
+    const num=BigInt(x);
+    let g=denominator,b=num<0n?-num:num;
+    while(b){const r=g%b;g=b;b=r;}
+    return String(num/g)+(g===denominator?'':'/'+String(denominator/g));
+  }
+  const base=Math.abs(first),positive=reduced(base),negative=base?'-'+positive:'0';
+  return {
+    base,positive,negative,
+    get size(){return 3+extra.size;},
+    label(x:number){
+      if(x===base)return positive;
+      if(x===-base)return negative;
+      if(x===0)return '0';
+      let text=extra.get(x);
+      if(text===undefined){text=reduced(x);extra.set(x,text);}
+      return text;
+    }
+  };
+}

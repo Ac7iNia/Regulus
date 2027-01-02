@@ -1,5 +1,6 @@
 import {fraction,gcd,type Rational} from './polynomial.ts';
 import {residueField} from './form-factors-residue.ts';
+import {berlekamp,oddPrimes} from './form-factors-berlekamp.ts';
 import {encode,zero,type Interval,type Poly} from './roots.ts';
 
 // The caller has already proved that the original monic polynomial is
@@ -34,16 +35,18 @@ function irreducibleBinomial(f:bigint[]){
   }
   return false;
 }
-function image(poly:bigint[],work:Work,height:number,allFactors=false){
+function image(poly:bigint[],work:Work,height:number,allFactors=false,exhaustive=false){
   const n=poly.length-1,possible=Array<boolean>(n+1).fill(true);
   let best:Image|undefined,good=0;
-  for(const p of height>256?[...wide,...small]:[...small,...wide]){
+  const candidates=exhaustive?oddPrimes(work):height>256?[...wide,...small]:[...small,...wide];
+  for(const p of candidates){
     const q=BigInt(p),lead=Number(poly[n]%q);
     // Require both the polynomial and its derivative to retain degree.
     if(!lead||n%p===0)continue;
+    if(exhaustive)work.left-=n+1;
     const field=residueField(p,work),inv=field.inverse(lead);
     const f=poly.map(x=>Number(mod(x,q))*inv%p);
-    const parts=field.factors(f);
+    const parts=exhaustive?berlekamp(field,f,work):field.factors(f);
     if(!parts)continue;
     // Every rational divisor specializes to a union of local components
     // of the same total degree at every square-free, degree-preserving prime.
@@ -252,7 +255,7 @@ function separatedBlock(poly:bigint[],work:Work){
 // *all* monic Q-irreducible factors of the square-free parameter, including
 // factors with no real root. Share the same good images and Hensel lift,
 // but never conclude irreducibility from a failed or partial search.
-export function rationalOrbits(f:Poly,charge:(steps:number)=>void,limit:number):Poly[]|undefined{
+export function rationalOrbits(f:Poly,charge:(steps:number)=>void,limit:number,exhaustive=false):Poly[]|undefined{
   const n=f.length-1;
   if(n<1||n>256||f[n][0]!==1n||f[n][1]!==1n||limit<=0)return;
   if(n===1)return [f];
@@ -279,8 +282,8 @@ export function rationalOrbits(f:Poly,charge:(steps:number)=>void,limit:number):
     if(height>8192)return;
     work.left-=2*poly.length+small.length+wide.length;
     if(eisenstein(poly)||irreducibleBinomial(poly))return [f];
-    let split=separatedBlock(poly,work);
-    if(!split&&n>=16&&poly[0]){
+    let split=exhaustive?undefined:separatedBlock(poly,work);
+    if(!exhaustive&&!split&&n>=16&&poly[0]){
       let stride=BigInt(n);
       for(let i=1;i<n&&stride>1n;i++)if(poly[i])stride=gcd(stride,BigInt(i));
       const k=Number(stride);
@@ -309,7 +312,7 @@ export function rationalOrbits(f:Poly,charge:(steps:number)=>void,limit:number):
       }
       return factors;
     }
-    const photo=image(poly,work,height,true);
+    const photo=image(poly,work,height,true,exhaustive);
     if(photo===false)return [f]; // No proper degree survives all good images.
     if(!photo)return;
     // For a primitive divisor G of the integral polynomial P, Mignotte

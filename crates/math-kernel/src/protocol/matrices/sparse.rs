@@ -3,6 +3,8 @@
 use super::*;
 use crate::matrix::{sparse::Sparse, SPARSE_ENTRIES, SPARSE_LIMIT};
 use std::collections::BTreeSet;
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod packed;
 
 fn read(value: &Value) -> Result<(Sparse, i64), String> {
     let Some(data) = value.get("sparse") else {
@@ -96,7 +98,13 @@ pub(super) fn construct(
     request: &Value,
 ) -> Result<Value, String> {
     let matrices = data.iter().map(read).collect::<Result<Vec<_>, _>>()?;
-    compute(tool, &matrices, scalars, request)
+    compute(
+        tool,
+        &matrices,
+        scalars,
+        &request["vectors"][0],
+        byte_limit(request),
+    )
 }
 
 pub(super) fn blocked(
@@ -109,17 +117,24 @@ pub(super) fn blocked(
         .into_iter()
         .map(|(a, d)| (Sparse::from_dense(a), d))
         .collect::<Vec<_>>();
-    compute(tool, &matrices, scalars, request)
+    compute(
+        tool,
+        &matrices,
+        scalars,
+        &request["vectors"][0],
+        byte_limit(request),
+    )
 }
 
 fn compute(
     tool: &str,
     matrices: &[(Sparse, i64)],
     scalars: &[Complex],
-    request: &Value,
+    vector_input: &Value,
+    bytes: usize,
 ) -> Result<Value, String> {
     let vector = if tool == "MatrixVector" {
-        Some(vectors::read(&request["vectors"][0])?)
+        Some(vectors::read(vector_input)?)
     } else {
         None
     };
@@ -132,7 +147,6 @@ fn compute(
             .flat_map(|z| [&z.re, &z.im]),
     )?;
     let (a, d) = &matrices[0];
-    let bytes = byte_limit(request);
     let result = |m: &Sparse, u| result(m, u, bytes);
     match tool {
         "Matrix" => result(a, *d),

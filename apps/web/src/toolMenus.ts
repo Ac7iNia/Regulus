@@ -9,6 +9,7 @@ import {polarityPicker} from './polarity.ts';
 import {sphericalTool} from './sphericalConstruction.ts';
 import {sphereToolEntry} from './sphereToolInputs.ts';
 import {lineFamilyEntries,lineFamilyEntry} from './lineFamilyEntries.ts';
+import {curveEntry,curveGroups} from './curveTools.ts';
 import {mapTools} from './mapTools.ts';
 
 // Share complete planar groups. Only mixed groups need a per-tool filter.
@@ -69,7 +70,7 @@ const menus=groups.map(([group,label])=>{
         const reference=t.id==='Rotate'?'[旋转轴], [弧度]':t.id==='Mirror'?'[镜面]':t.id==='Invert'?'[反演球]':'[中心点]';
         return {id:t.id,label:t.label,description:t.description??'',signature:'[原像], '+reference};
       }
-      const signature=group==='triangle'&&t.id!=='Triangle'?'[点] × 3 或 [三角形]'+(t.id==='TriangleCoordinates'?', [点 / 直线]':toolSignature(t).split(', ').slice(3).map(s=>', '+s).join('')):t.id==='EllipticQuartic'?'[点] × 8':t.id==='TwistedCubic'||t.id==='WeddleQuartic'?'[点] × 6':t.id==='PolygonArea'?'[点] × 3 或更多':t.id==='CrossRatio'?'[点 / 线 / 平面] × 4 或 [圆 / 二次曲线 / 扭三次曲线], [点] × 4':t.id==='Point'?'空白处 / [线 / 圆 / 平面 / 曲线 / 曲面]':t.id==='Line'?'[点], [点 / 向量]':toolSignature(t).replace('[四面体]','[点] × 4 或 [四面体]')
+      const signature=group==='triangle'&&t.id!=='Triangle'?'[点] × 3 或 [三角形]'+(t.id==='TriangleCoordinates'?', [点 / 直线]':toolSignature(t).split(', ').slice(3).map(s=>', '+s).join('')):t.id==='EllipticQuartic'?'[点] × 8 / [二次曲面] × 2 / [球] 与 [二次曲面] / [二次曲面束]':t.id==='TwistedCubic'||t.id==='WeddleQuartic'?'[点] × 6':t.id==='PolygonArea'?'[点] × 3 或更多':t.id==='CrossRatio'?'[点 / 线 / 平面] × 4 或 [圆 / 二次曲线 / 扭三次曲线], [点] × 4':t.id==='Point'?'空白处 / [线 / 圆 / 平面 / 曲线 / 曲面]':t.id==='Line'?'[点], [点 / 向量]':toolSignature(t).replace('[四面体]','[点] × 4 或 [四面体]')
         .replaceAll('[数值]',/Implicit/.test(t.id)?'[多项式]':t.id==='Scalar'?'[表达式]':'[数值]')
         .replace('[曲线]',group==='twistedCubic'?'[扭三次曲线]':'[曲线]');
       const entry={id:t.id,label:t.label,description:t.description??''};
@@ -77,6 +78,7 @@ const menus=groups.map(([group,label])=>{
         t.id==='Harmonic'?'[点] × 3 或 [点], [异面直线] × 2':signature};
     })
   ];
+  if(group==='ellipticQuartic'||group==='spaceCurve'||group==='quadric')entries.push(...curveGroups[group].map(curveEntry));
   if(group==='lineGeometry')entries.splice(entries.findIndex(e=>e.id==='LinePencil')+1,0,
     ...lineFamilyEntries.filter(t=>lineEntry(t.id)===t.id));
   if(group==='sphere')entries.push({id:'Radical',...unifiedTools.Radical});
@@ -169,7 +171,7 @@ export function toolMenus(state:ToolShelf,{imports,personal,planar,maps,text,cam
     const entries=all.filter(e=>(!spherical||!lineFamilyEntry.has(e.id))&&(!planar||!spatialTools.has(e.id)&&(planarGroups.has(group)||planarTools.has(e.id)))
       &&hasLibrary(imports,e.id===centerPicker.id?TETRA_IMPORT:descriptor(e.id==='@LineSpan'?'LineSpan':e.id)?.library??BASIC_IMPORT));
     if(planar&&group==='conic'){
-      const asymptote=menus.find(m=>m.group==='twistedCubic')?.entries.find(e=>e.id==='Asymptote');
+      const asymptote=menus.find(m=>m.group==='spaceCurve')?.entries.find(e=>e.id==='Asymptote');
       if(asymptote&&hasLibrary(imports,descriptor(asymptote.id)?.library??BASIC_IMPORT)){
         entries.push(asymptote);
         ids.push(asymptote.id);
@@ -229,11 +231,11 @@ const primary:Record<string,string[]>={
   sphereGeometry:['FlipSphere','AsSphere','SphereContactPoint','DoubleInversion','DupinCyclide','SphereMember','@SphereFamilies','@SphereConstraints']
 };
 const summaries:Record<string,Partial<Entry>>={
-  EllipticQuartic:{signature:'[点] × 8 / [二次曲面] × 2 / [球] 与 [二次曲面]'},
+  EllipticQuartic:{signature:'[点] × 8 / [二次曲面] × 2 / [球] 与 [二次曲面] / [二次曲面束]'},
   HomothetyCenter:{signature:'[球] × 2'},
   CorrelationCreate:{signature:'[矩阵] / [点面对应] × 4 至 6 / [二次曲线或曲面] / [线性线丛] / [扭三次曲线]'},
   MemberLine:{signature:'按序号或参数 / 过点 / 沿准线 / 验证所属'},
-  Midpoint:{label:'中点与中心',signature:'[点] × 2 / [圆或球] / [圆锥曲线或二次曲面] / [有限定向球]',description:'选两点作中点, 或选一个对象取唯一有限中心.'}
+  Midpoint:{label:'中点与中心',signature:'[点] × 2 / [圆或球] / [圆锥曲线或二次曲面] / [有限定向球] / [椭圆四次曲线或二次曲面束]',description:'选两点作中点, 选曲线取中心, 或选二次曲面束取中心轨迹.'}
 };
 const combined:Record<string,Partial<Entry>>={
   MapCreate:{signature:'[对应元素] / [矩阵] / [投影中心与平面] / [曲线或曲面]',description:'直射保持对象类型, 对射使点与平面或点与直线互换. 可定义变换或用已有变换求像.'},

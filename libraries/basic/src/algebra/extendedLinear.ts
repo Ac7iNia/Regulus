@@ -5,6 +5,7 @@ import {selectedMatrixOperation} from './worksheetKernel.ts';
 import {workLimit,checkShape,encode,kernel,matrix,matrixBudget,readMatrix,reduce,type Arithmetic} from './matrices.ts';
 import {integerPair,smallProduct} from './matrixShortcuts.ts';
 import {integerProduct,InconsistentSystem} from './matrixInteger.ts';
+import {inlineMatrix,isMatrix} from './expressions.ts';
 import {fail,field,integer,literal,named,operations,owner,pick,range,requireArgs,text,tool,verdict,type Resolve} from './extendedCommon.ts';
 import type {AlgebraValue as Value} from './types.ts';
 
@@ -39,7 +40,6 @@ export function product(a:Rows,b:Rows,op:Arithmetic):Rows{
     return result;
   });
 }
-const isMatrix=(x?:Value)=>x?.kind==='matrix'||x?.kind==='fieldMatrix'||owner(x)?.family==='matrix';
 function block(value:Value):Block{
   const algebra=owner(value);
   if(value.formal)return fail('形式矩阵没有指定坐标');
@@ -211,8 +211,18 @@ function linearPart(f:Linear,id:string,b:Value|undefined):Value{
     default: return fail('不支持此线性映射操作');
   }
 }
+// Shared by the expression evaluator and already resolved worksheet names.
+export function matrixOperands(id:string,a:Value,b?:Value):Value{
+  if(a.sparse||b?.sparse)return sparseOperation(id,a,b);
+  if(b&&(id==='Solve'||id==='Multiply')){
+    const result=integerPair(id,a,b,true);
+    if(result)return matrix(result,a.matrixMode==='extended'||b.matrixMode==='extended');
+  }
+  return matrixCase(id,a,b);
+}
+
 export function linearOperation(id:string,args:string[],resolve:Resolve):Value|undefined{
-  const operand=(raw:string)=>matrixOps.has(id)&&/^(?:Field|Large|Sparse)?Matrix\s*\(/.test(raw)?resolve(raw):named(raw,resolve);
+  const operand=(raw:string)=>matrixOps.has(id)&&inlineMatrix(raw)?resolve(raw):named(raw,resolve);
   const a=operand(args[0]);
   const b=operand(args[1]);
   if(a?.kind==='parameterMatrix'||b?.kind==='parameterMatrix')return;
@@ -224,14 +234,11 @@ export function linearOperation(id:string,args:string[],resolve:Resolve):Value|u
       if(paired&&!b)return fail('需要两个同类型的矩阵');
       return selectedMatrixOperation(id,a,paired?b:undefined);
     }
-    if(a.sparse||b?.sparse)return sparseOperation(id,a,paired?b:undefined);
-    if(a.kind==='matrix'&&!paired&&id!=='Image')return;
-    if(paired&&!isMatrix(b))return fail('需要两个同类型的矩阵');
-    if(b&&(id==='Solve'||id==='Multiply')){
-      const result=integerPair(id,a,b);
-      if(result)return matrix(result,a.matrixMode==='extended'||b.matrixMode==='extended');
+    if(!a.sparse&&!b?.sparse){
+      if(a.kind==='matrix'&&!paired&&id!=='Image')return;
+      if(paired&&!isMatrix(b))return fail('需要两个同类型的矩阵');
     }
-    return matrixCase(id,a,paired?b:undefined);
+    return matrixOperands(id,a,paired?b:undefined);
   }
   if((a?.kind==='nullspace'||a?.kind==='image')&&id==='Dimension'&&args.length===1)return integer(Number(a.dimension));
   const arity=(n:number)=>requireArgs(id,args,n);

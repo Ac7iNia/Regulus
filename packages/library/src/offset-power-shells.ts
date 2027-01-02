@@ -28,7 +28,7 @@ function binomials(n:number,c:Q,limit=n){
   return values;
 }
 
-type Shell={poly:Polynomial;level:Q;center:Q[];multiplicity:number};
+type Shell={poly:Polynomial;level:Q;weights:Q[];center:Q[];multiplicity:number};
 function shell(d:number,axes:number[],weights:Q[],center:Q[],constant:Q,multiplicity:number):Shell{
   const poly:Polynomial=new Map();
   let level=negate(constant);
@@ -41,10 +41,10 @@ function shell(d:number,axes:number[],weights:Q[],center:Q[],constant:Q,multipli
     }
     level=bounded(plus(level,times(weights[i],row[d])));
   }
-  return {poly,level,center,multiplicity};
+  return {poly,level,weights,center,multiplicity};
 }
 
-// Seek F = s A^p B^q, with A,B translates of the same weighted sum
+// Seek F = s A^p B^q, with A,B translates of positive weighted sums
 // of even powers (including unequal levels). This is a proposal only.
 // Compare every coefficient of the product, including the omitted ones.
 function recover(e:Equation,axes:number[]){
@@ -54,7 +54,7 @@ function recover(e:Equation,axes:number[]){
   if(e.degree>128||e.terms.some(t=>t.coefficient.length>textLimit))return;
   const top=e.terms.filter(t=>!t.powers[3]),D=e.degree;
   const d=Math.min(...top.flatMap(t=>t.powers.filter(Boolean))),m=D/d;
-  if(d<4||d>64||d%2||!Number.isInteger(m)||m<2||m>8||
+  if(d<2||d===2&&m!==2||d>64||d%2||!Number.isInteger(m)||m<2||m>8||
     top.length!==(axes.length===2?m+1:(m+1)*(m+2)/2))return;
   const f=formPolynomial(e);
   function entry(i:number,k:number,j=i,l=0){
@@ -63,19 +63,44 @@ function recover(e:Equation,axes:number[]){
   }
   const scale=entry(axes[0],D);
   if(!scale[0])return;
-  const weights=axes.map((i,j)=>j?bounded(divide(entry(axes[0],D-d,i,d),times(scale,integer(m)))):one);
-  if(weights.some(w=>w[0]<=0n))return;
-  // Since d>2, the first two axis coefficients are independent of
+  // The highest homogeneous part is a product of linear forms in
+  // X_i=x_i^d. Normalize each at the first axis. The first two
+  // elementary symmetric functions recover their weighted variance.
+  const profiles=axes.map((i,j)=>{
+    if(!j)return {sum:integer(m),variance:zero};
+    const sum=bounded(divide(entry(axes[0],D-d,i,d),scale));
+    const pair=bounded(divide(entry(axes[0],D-2*d,i,2*d),scale));
+    const variance=bounded(difference(times(integer(m-1),square(sum)),times(integer(2*m),pair)));
+    return {sum,variance};
+  });
+  if(profiles.some(t=>t.sum[0]<=0n||t.variance[0]<0n))return;
+  const different=profiles.findIndex(t=>t.variance[0]>0n);
+  // For d>2, the first two axis coefficients are independent of
   // both levels. Newton sums give S=p a+q b and T=p q (a-b)^2.
   const moments=axes.map(i=>{
     const lead=entry(i,D);
     const row=(k:number)=>bounded(divide(entry(i,D-k),lead));
     const first=row(1),second=row(2),S=divide(negate(first),integer(d));
     const R=divide(difference(square(first),times(integer(2),second)),integer(d));
-    return {row,first,S,T:bounded(difference(times(integer(m),R),square(S)))};
+    return {row,first,S,lead,T:d===2?zero:bounded(difference(times(integer(m),R),square(S)))};
   });
+  const weights=profiles.map(t=>divide(t.sum,integer(m)));
+  if(d===2&&different<0){
+    // F/s=(H+L+M+C1)(H+L-M+C2), H=sum w_i*x_i^2.
+    // L^2 - F_2/s = M^2 - (C1+C2)H. The larger root of the
+    // two-axis determinant restores a positive semidefinite square,
+    // even if one or both chosen components of M vanish.
+    const L=weights.map((w,i)=>negate(times(w,moments[i].S)));
+    const diagonal=axes.map((axis,i)=>bounded(divide(difference(square(L[i]),divide(entry(axis,2),scale)),weights[i])));
+    const cross=difference(times(L[0],L[1]),divide(entry(axes[0],1,axes[1],1),times(integer(2),scale)));
+    const gap=positiveRoot(bounded(plus(square(difference(diagonal[0],diagonal[1])),
+      divide(times(integer(4),square(cross)),times(weights[0],weights[1])))));
+    if(!gap)return;
+    const sum=divide(difference(gap,plus(diagonal[0],diagonal[1])),integer(2));
+    for(const [i,t] of moments.entries())t.T=bounded(divide(plus(diagonal[i],sum),weights[i]));
+  }
   const pivot=moments.findIndex(t=>t.T[0]>0n);
-  if(pivot<0||moments.some(t=>t.T[0]<0n))return;
+  if(moments.some(t=>t.T[0]<0n))return;
   let budget=100000;
   function verify(a:Shell,b:Shell){
     let product:Polynomial=new Map([['0,0,0,0',{powers:[0,0,0,0],value:scale}]]);
@@ -87,8 +112,75 @@ function recover(e:Equation,axes:number[]){
     }
     return product.size===f.size&&[...f].every(([key,t])=>!compare(t.value,product.get(key)?.value??zero));
   }
+  if(pivot<0&&different<0){
+    if(m!==2)return;
+    // With a common centre and common leading form, write both
+    // factors as H + C_i, H(0)=0. The degree-d and constant rows
+    // give C1+C2 and C1*C2 without subtracting rounded radii.
+    const center=moments.map(t=>divide(t.S,integer(2)));
+    const r=binomials(d,center[0]);
+    let sum=moments[0].row(d);
+    for(let j=1;j<d;j++)sum=bounded(difference(sum,times(r[j],r[d-j])));
+    const discriminant=bounded(difference(square(sum),times(integer(4),moments[0].row(D))));
+    if(discriminant[0]<=0n)return;
+    const gap=positiveRoot(discriminant);
+    if(!gap)return;
+    const left=shell(d,axes,weights,center,divide(plus(sum,gap),integer(2)),1);
+    const right=shell(d,axes,weights,center,divide(difference(sum,gap),integer(2)),1);
+    if(verify(left,right))return {shells:[left,right],d,scale};
+    return;
+  }
+  function varied(p:number,q:number){
+    const gaps=profiles.map(t=>t.variance[0]?positiveRoot(bounded(divide(t.variance,integer(p*q)))):zero);
+    if(gaps.some(t=>!t))return;
+    const active=axes.map((_,i)=>i).filter(i=>gaps[i]![0]&&(p!==q||i!==different));
+    // p x + q y = sum, p u x + q v y = weighted.
+    function split(sum:Q,weighted:Q,u:Q,v:Q){
+      const px=bounded(divide(difference(weighted,times(v,sum)),difference(u,v)));
+      return [bounded(divide(px,integer(p))),bounded(divide(difference(sum,px),integer(q)))];
+    }
+    next:for(let mask=0;mask<2**active.length;mask++){
+      const delta=gaps.map((t,i)=>{
+        const j=active.indexOf(i);
+        return j>=0&&(mask&(1<<j))?negate(t!):t!;
+      });
+      const A=profiles.map(({sum},i)=>bounded(divide(plus(sum,times(integer(q),delta[i])),integer(m))));
+      const B=A.map((v,i)=>bounded(difference(v,delta[i])));
+      if(A.some((v,i)=>v[0]<=0n||B[i][0]<=0n||
+        compare(times(scale,times(power(v,p),power(B[i],q))),moments[i].lead)))continue;
+      const a:Q[]=[],b:Q[]=[];
+      for(const [i,axis] of axes.entries()){
+        // In [x_j^d] F the terms missing one copy of A or B have
+        // relative weights A_j/A_i and B_j/B_i. Their next term
+        // yields a second, independent linear equation in the centres.
+        const j=delta[i][0]?0:different,{first,S,lead}=moments[i];
+        const u=bounded(divide(A[j],A[i])),v=bounded(divide(B[j],B[i]));
+        const sum=plus(times(integer(p),u),times(integer(q),v));
+        if(compare(times(lead,sum),entry(axis,D-d,axes[j],d)))continue next;
+        const next=divide(entry(axis,D-d-1,axes[j],d),lead);
+        [a[i],b[i]]=split(S,divide(difference(next,times(first,sum)),integer(d)),u,v);
+        if(d>2&&compare(times(integer(p*q),square(difference(a[i],b[i]))),moments[i].T))continue next;
+      }
+      // Subtract the translated pure powers. At degree D-d, only
+      // one constant can contribute, with coefficient p/A_i or q/B_i.
+      function constantRow(i:number){
+        const r=binomials(d*p,a[i],d),s=binomials(d*q,b[i],d);
+        let value=moments[i].row(d);
+        for(let k=0;k<=d;k++)value=difference(value,times(r[k],s[d-k]));
+        return bounded(plus(value,plus(times(integer(p),power(a[i],d)),times(integer(q),power(b[i],d)))));
+      }
+      const [x,y]=split(constantRow(0),constantRow(different),divide(one,A[different]),divide(one,B[different]));
+      const left=shell(d,axes,A,a,x,p),right=shell(d,axes,B,b,y,q);
+      if(verify(left,right))return {shells:[left,right],d,scale};
+    }
+  }
   for(let p=1;p<=m/2;p++){
     const q=m-p;
+    if(different>=0){
+      const result=varied(p,q);
+      if(result)return result;
+      continue;
+    }
     const deltas=moments.map(t=>t.T[0]?positiveRoot(bounded(divide(t.T,integer(p*q)))):zero);
     if(deltas.some(t=>!t))continue;
     // Select the signs jointly. Exchanging both factors at equal
@@ -115,7 +207,7 @@ function recover(e:Equation,axes:number[]){
         plus(power(x,d),divide(c,times(integer(k),delta[pivot])))));
       const left=shell(d,axes,weights,a,constant(a[pivot],difference(v,times(u,b[pivot])),p),p);
       const right=shell(d,axes,weights,b,constant(b[pivot],difference(times(u,a[pivot]),v),q),q);
-      if(verify(left,right))return {shells:[left,right],d,weights,scale};
+      if(verify(left,right))return {shells:[left,right],d,scale};
     }
   }
 }
@@ -141,11 +233,21 @@ function interval([a,b]:Q,d:number,unit:bigint){
 // strict containment or disjoint balls. In the former case the outer
 // factor has negative sign on the inner shell, including at an isolated
 // centre. Never certify intersecting or indistinguishable shells.
-function separate(shells:Shell[],weights:Q[],d:number){
-  const [a,b]=shells;
-  const gap=weights.reduce((v,w,i)=>bounded(plus(v,times(w,power(difference(a.center[i],b.center[i]),d)))),zero);
-  const lengths=[a.level,b.level,gap];
+function distancePower(a:Shell,b:Shell,d:number){
+  return a.weights.reduce((v,w,i)=>bounded(plus(v,times(w,power(difference(a.center[i],b.center[i]),d)))),zero);
+}
+function separate(shells:Shell[],d:number,index=0):{outer:number;limited:boolean}|undefined{
+  const a=shells[index],b=shells[1-index],weights=a.weights;
+  // In a's norm, b's ball has radius at most
+  // (b.level * max_i(a_i/b_i))^(1/d). Only an upper bound, so a
+  // largest b radius cannot establish containment in this direction.
+  const ratio=weights.map((w,i)=>divide(w,b.weights[i])).reduce((x,y)=>compare(x,y)>0n?x:y);
+  const gap=distancePower(a,b,d);
+  const lengths=[a.level,bounded(times(b.level,ratio)),gap];
   const largest=lengths.reduce((j,v,i)=>compare(v,lengths[j])>0n?i:j,0);
+  const varied=weights.some((w,i)=>compare(w,b.weights[i]));
+  const retry=()=>!index&&varied?separate(shells,d,1):undefined;
+  if(largest===1&&varied)return retry();
   const ratios=lengths.filter((_,i)=>i!==largest).map(q=>divide(q,lengths[largest]));
   // A ratio of two bounded lengths uses at most 8192 bits. The
   // transient product with U^d needs at most 4096 further bits.
@@ -154,27 +256,30 @@ function separate(shells:Shell[],weights:Q[],d:number){
   // Exact separation and representability are different questions.
   // If the first dyadic enclosure straddles a tangency, refine within
   // the integer bit budget before making any claim about layer count.
-  let bits=Math.min(64,cap),margin=0;
+  let bits=Math.min(64,cap),margin:number|undefined;
   while(bits>0){
     const unit=1n<<BigInt(bits);
     const [[l,h],[u,v]]=ratios.map(q=>interval(q,d,unit));
     if(l+u>unit){
       if(bits>64)throw new Error(close);
-      return;
+      return retry();
     }
     if(h+v<unit){
-      margin=Number(unit-h-v)/Number(unit);
+      // A successful proof can require more than 1024 bits. Truncate
+      // only the lower display bound. Zero here retains both layers.
+      const shift=BigInt(Math.max(0,bits-64));
+      margin=Number((unit-h-v)>>shift)/Number(unit>>shift);
       break;
     }
     if(bits===cap||l===h&&u===v)break;
     bits=Math.min(cap,bits*2);
   }
-  if(!margin)throw new Error(close);
+  if(margin===undefined)throw new Error(close);
   const scale=numberOf(lengths[largest])**(1/d);
   const width=scale/Math.min(...weights.map(numberOf))**(1/d);
   const altitude=scale/numberOf(weights.reduce(plus,zero))**(1/d);
   const size=Math.max(width,...shells.flatMap(t=>t.center.map(q=>Math.abs(numberOf(q)))));
-  return {outer:largest,limited:!(margin*altitude>128*Number.EPSILON*size)};
+  return {outer:largest===0?index:largest,limited:!(margin*altitude>128*Number.EPSILON*size)};
 }
 
 // Exact extrema of the weighted norm on the coordinate box. The two
@@ -194,22 +299,49 @@ function inWindow(s:Shell,weights:Q[],d:number,radius:number){
   }catch{return true;}
 }
 
+// A failed containment proof does not imply a gap. If the centres
+// and the d-th powers of all semiaxes already agree to display
+// precision, a separate grid per factor would repeat the same shell.
+// This check can only suppress a preview, never certify a layer count.
+function unresolvedPair([a,b]:Shell[],d:number){
+  return a.weights.every((w,i)=>{
+    const x=divide(a.level,w),y=divide(b.level,b.weights[i]);
+    const large=compare(x,y)>0n?x:y,small=large===x?y:x;
+    return compare(difference(large,small),times(large,[1n,1n<<44n]))<=0n&&
+      compare(power(difference(a.center[i],b.center[i]),d),times(large,[1n,1n<<BigInt(44*d)]))<=0n;
+  });
+}
+
 export function offsetShells(e:Equation,radius:number,axis?:number){
   let result;
   try{result=recover(e,[0,1,2].filter(i=>i!==axis));}catch{return;}
   if(!result)return;
-  const {shells,d,weights,scale}=result;
+  const {shells,d,scale}=result;
   const visible=shells.filter(s=>s.level[0]>=0n);
+  // A zero level consists of just its centre. If it lies exactly
+  // on the other support, there is only one real component to draw.
+  // This factor is nonnegative everywhere and cannot reverse normals.
+  const point=visible.findIndex(s=>!s.level[0]);
+  if(visible.length===2&&point>=0){
+    const other=visible[1-point];
+    if(!compare(distancePower(other,visible[point],d),other.level))visible.splice(point,1);
+  }
   let outer=2,limited=false;
   if(visible.length===2){
-    const relation=separate(shells,weights,d);
-    if(relation===undefined)return;
+    const relation=separate(shells,d);
+    if(relation===undefined){
+      if(unresolvedPair(shells,d))throw new Error(close);
+      return;
+    }
     ({outer,limited}=relation);
   }
-  const layers=visible.filter(s=>inWindow(s,weights,d,radius)).map(s=>{
+  const layers=visible.filter(s=>inWindow(s,s.weights,d,radius)).map(s=>{
     const negative=outer<2&&s!==shells[outer]&&shells[outer].multiplicity%2===1;
     if(negative!==(scale[0]<0n))for(const t of s.poly.values())t.value=negate(t.value);
     return {equation:formEquation(s.poly),multiplicity:s.multiplicity,point:!s.level[0]};
   });
-  return {layers,limited:limited&&layers.length>1};
+  const [a,b]=shells;
+  const sameQuadric=d===2&&axis===undefined&&a.center.every((x,i)=>
+    !compare(x,b.center[i])&&!compare(a.weights[i],b.weights[i]));
+  return {layers,limited:limited&&layers.length>1,sameQuadric};
 }

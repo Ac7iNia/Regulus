@@ -16,7 +16,7 @@ type Symmetry={
 
 // The map t -> v+t is invertible. Check the translated polynomial in
 // exact arithmetic and later check the quadratic relation on the original.
-function translate(r:Ring,f:Poly,v:Q){
+export function translate(r:Ring,f:Poly,v:Q){
   if(!v[0])return f;
   r.spend(f.length*f.length);
   let h:Poly=[];

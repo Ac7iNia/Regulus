@@ -44,7 +44,7 @@ export function evaluateDynamicScalar(tree:Expr,q:ReturnType<typeof quantities>,
   function evaluate(mode:NumericMode,wide?:ReturnType<typeof scalarReplay>):ScalarEvaluation{
     function value({v,value}:Atom){
       if(value)return value;
-      if(mode==='dd')return extendedConstant(v);
+      if(mode==='dd')return q.enclosedConstant(v);
       const x=numberOf(v);
       return ball(x,v.exact===String(x)&&Number.isSafeInteger(x)?0:round(x),mode,true);
     }
@@ -53,9 +53,7 @@ export function evaluateDynamicScalar(tree:Expr,q:ReturnType<typeof quantities>,
     }
     function slot({slot,v}:Atom){
       if(slot!==undefined)return slot;
-      if(v.piFactor)return wide!.binary('*',wide!.literal(v.piFactor),wide!.literal('pi'));
-      if(!v.exact)throw new RangeError('高精度重算缺少精确输入');
-      return wide!.literal(v.exact);
+      return q.sourceSlot(v,wide!);
     }
     function guarded(v:Q,slot:number):Atom{
       // Quantity rules still see dimensions and a displayable number.
@@ -155,7 +153,7 @@ export function evaluateDynamicScalar(tree:Expr,q:ReturnType<typeof quantities>,
     // Materialize a symbolic multiple only at the geometry boundary. The
     // standalone scalar and exact quarter-turn identities retain piFactor.
     if(geometryParameter&&mode==='dd'&&scalar.piFactor&&!result){
-      result=extendedConstant(scalar);
+      result=q.enclosedConstant(scalar);
       scalar={...scalar,approximation:result.mid.hi,numericPair:result.mid};
     }
     if(!result)return {scalar};

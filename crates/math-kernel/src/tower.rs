@@ -4,6 +4,7 @@
 //! embedding, even when the coefficient algebra has zero divisors.
 mod enclosure;
 mod multiquadratic;
+mod radical_products;
 use crate::algebraic::{Generator, EXTENDED_LIMIT, EXTENDED_PREFIX};
 pub(crate) use enclosure::INTERVAL_BITS;
 use num_bigint::BigInt;
@@ -396,7 +397,7 @@ fn represented_root(field: &Field, x: &[Q]) -> Option<Vec<Q>> {
             return Some(root);
         }
     }
-    square_root(field, field.roots.len(), x)
+    radical_products::represented(field, x).or_else(|| square_root(field, field.roots.len(), x))
 }
 fn positive_root(field: &Arc<Field>, x: &[Q]) -> Result<(Arc<Field>, Vec<Q>), String> {
     match sign(field, field.roots.len(), x) {
@@ -485,7 +486,15 @@ type Aligned = (Arc<Field>, Vec<Q>, Vec<Q>);
 fn lift(v: &Value, g: &Arc<Generator>, image: &[Q]) -> Result<Value, String> {
     let old = v.field.generator.as_ref().unwrap();
     if old.same_root(g) {
-        return Ok(v.clone());
+        let mut lifted = v.clone();
+        // Keep the verified parent of a mixed join in either operand
+        // order. A coincident root alone cannot grant extended status.
+        if !old.extended() && g.extended() {
+            if let Some(parent) = old.checked_as_extended().filter(|checked| checked == g) {
+                Arc::make_mut(&mut lifted.field).generator = Some(parent);
+            }
+        }
+        return Ok(lifted);
     }
     let limit = if g.extended() {
         EXTENDED_LIMIT
@@ -509,9 +518,17 @@ fn lift(v: &Value, g: &Arc<Generator>, image: &[Q]) -> Result<Value, String> {
     })
 }
 
+// A coordinate preflight and its fallback may contain the same expensive
+// pair. Replay only that exact failed join, at its original position in
+// the check. Each ordinary common_field call starts with a fresh state.
+#[derive(Default)]
+pub(crate) struct FieldPreflight {
+    rejected: Option<(Arc<Generator>, Arc<Generator>, String)>,
+}
+
 // Validate every possible intermediate embedding, independently of the
 // order in which a determinant, line construction or comparison uses them.
-fn algebraic_closure(fields: &[Arc<Field>]) -> Result<(), String> {
+fn algebraic_closure(fields: &[Arc<Field>], check: &mut FieldPreflight) -> Result<(), String> {
     let mut known: Vec<Arc<Generator>> = vec![];
     for g in fields.iter().filter_map(|f| f.generator.as_ref()) {
         if !known.iter().any(|x| x.same_root(g)) {
@@ -521,10 +538,21 @@ fn algebraic_closure(fields: &[Arc<Field>]) -> Result<(), String> {
     let mut i = 1;
     while i < known.len() {
         if known.len() > 6 {
+            if fields.iter().all(|f| f.roots.is_empty()) && Generator::one_power_family(&known) {
+                return Ok(());
+            }
             return Err("unsupported-field: algebraic compositum exceeds budget".into());
         }
         for j in 0..i {
-            let joint = Generator::joined(&known[i], &known[j])?.field;
+            let (x, y) = (&known[i], &known[j]);
+            if let Some((a, b, err)) = &check.rejected {
+                if (a == x && b == y) || (a == y && b == x) {
+                    return Err(err.clone());
+                }
+            }
+            let joint = Generator::joined(x, y)
+                .inspect_err(|err| check.rejected = Some((x.clone(), y.clone(), err.clone())))?
+                .field;
             if !known.iter().any(|x| x.same_root(&joint)) {
                 known.push(joint);
             }
@@ -567,7 +595,35 @@ fn align(a: &Value, b: &Value) -> Result<Aligned, String> {
     }
     match (&a.field.generator, &b.field.generator) {
         (Some(x), Some(y)) if !x.same_root(y) => {
-            let joined = Generator::joined(x, y)?;
+            // Mixed products such as (x²-c)y and (y²-d)x must reuse the
+            // common original chart. Projecting just one side can create
+            // two unrelated presentations that cannot be joined later.
+            let plain = a.field.roots.is_empty() && b.field.roots.is_empty();
+            let both = plain && !zero(&a.coefficients[2..]) && !zero(&b.coefficients[2..]);
+            let mut projected = None;
+            if both {
+                // Prefer a shared subfield if both coordinates descend.
+                projected = projected_pair(a, b);
+                if let Some((true, pair)) = projected {
+                    return Ok(pair);
+                }
+            }
+            let joined = Generator::joined(x, y);
+            // A full product necessarily shrinks under either projection.
+            // If the original join fails, keep all certified fallbacks.
+            if plain
+                && joined
+                    .as_ref()
+                    .map_or(true, |j| j.field.degree() == x.degree() * y.degree())
+            {
+                if !both {
+                    projected = projected_pair(a, b);
+                }
+                if let Some((_, pair)) = projected {
+                    return Ok(pair);
+                }
+            }
+            let joined = joined?;
             return align(
                 &lift(a, &joined.field, &joined.left)?,
                 &lift(b, &joined.field, &joined.right)?,
@@ -580,6 +636,20 @@ fn align(a: &Value, b: &Value) -> Result<Aligned, String> {
     let mut left = a.coefficients.clone();
     left.resize(right.len(), Q::zero());
     Ok((field, left, right))
+}
+fn projected_pair(a: &Value, b: &Value) -> Option<(bool, Aligned)> {
+    let left = a.coordinate_image();
+    let right = b.coordinate_image();
+    if left.is_none() && right.is_none() {
+        return None;
+    }
+    let u = left.as_ref().unwrap_or(a);
+    let v = right.as_ref().unwrap_or(b);
+    // Every projection strictly lowers one degree, so recursion terminates.
+    let pair = align(u, v).ok()?;
+    let shared =
+        left.is_some() && right.is_some() && pair.0.width() <= u.field.width().max(v.field.width());
+    Some((shared, pair))
 }
 fn adjoin(mut field: Arc<Field>, b: &Value) -> Result<(Arc<Field>, Vec<Q>), String> {
     if let Some(right) = multiquadratic::reindex(&field, b) {
@@ -601,6 +671,21 @@ fn adjoin(mut field: Arc<Field>, b: &Value) -> Result<(Arc<Field>, Vec<Q>), Stri
     Ok((field, right))
 }
 impl Value {
+    fn coordinate_image(&self) -> Option<Self> {
+        let (generator, coefficients) = self
+            .field
+            .generator
+            .as_ref()?
+            .selected_value(&self.coefficients)?;
+        Some(Self {
+            coefficients,
+            field: Arc::new(Field {
+                generator: Some(generator),
+                roots: vec![],
+            }),
+        })
+    }
+
     fn normalized(self) -> Self {
         self.reduce(true)
     }
@@ -1052,7 +1137,123 @@ impl Real {
         }
         .normalized())))
     }
+    // Above degree 20 selected_value only tries structured power and
+    // reciprocal maps. This hint changes the order of the two checks.
+    pub(crate) fn large_coordinate(&self) -> bool {
+        self.0.as_ref().is_ok_and(|v| {
+            v.field.roots.is_empty()
+                && v.field
+                    .generator
+                    .as_ref()
+                    .is_some_and(|g| g.extended() && g.degree() > 20)
+                && !zero(&v.coefficients[2..])
+        })
+    }
+    fn coordinate_groups(values: &[&mut Self]) -> Option<Vec<(Arc<Generator>, Vec<usize>)>> {
+        let mut groups: Vec<(Arc<Generator>, Vec<usize>)> = vec![];
+        for (i, x) in values.iter().enumerate() {
+            let g = x.0.as_ref().ok()?.field.generator.as_ref()?;
+            if let Some((_, indices)) = groups.iter_mut().find(|(h, _)| h.same_root(g)) {
+                indices.push(i);
+            } else {
+                groups.push((g.clone(), vec![i]));
+            }
+        }
+        Some(groups)
+    }
+    // The caller discards both local vectors on any failure. Share work
+    // only for identical coefficient vectors in identical presentations,
+    // never for matching polynomials alone or for approximate values.
+    pub(crate) fn project_coordinates<'a>(
+        coordinates: impl Iterator<Item = &'a mut Self>,
+        preflight: &mut FieldPreflight,
+    ) -> Option<()> {
+        let mut values: Vec<&mut Self> = vec![];
+        let mut copies = vec![];
+        for x in coordinates {
+            let v = x.0.as_ref().ok()?;
+            if !v.field.roots.is_empty() {
+                return None;
+            }
+            if v.field.generator.is_none() {
+                continue;
+            }
+            if let Some(i) = values.iter().position(|y| {
+                y.0.as_ref()
+                    .is_ok_and(|w| w.field == v.field && w.coefficients == v.coefficients)
+            }) {
+                copies.push((i, x));
+            } else {
+                values.push(x);
+            }
+        }
+        let groups = Self::coordinate_groups(&values)?;
+        if groups.len() < 2 {
+            return None;
+        }
+        let mut changed = false;
+        for (_, indices) in groups {
+            // Every component from this embedding must descend into one
+            // verified chart, including imaginary parts of either point.
+            let images = indices
+                .iter()
+                .map(|&i| values[i].0.as_ref().ok()?.coordinate_image())
+                .collect::<Option<Vec<_>>>();
+            let Some(images) = images else { continue };
+            let child = images.first()?.field.generator.as_ref()?;
+            if !images.iter().all(|v| {
+                v.field
+                    .generator
+                    .as_ref()
+                    .is_some_and(|g| child.same_root(g))
+            }) {
+                continue;
+            }
+            for (i, v) in indices.into_iter().zip(images) {
+                *values[i] = Self(Ok(v));
+            }
+            changed = true;
+        }
+        if !changed {
+            return None;
+        }
+        preflight.check(values.iter().map(|x| &**x)).ok()?;
+        // Materialize a single chart before any cross product. Even a
+        // different pairwise reduction cannot then create a new field.
+        let groups = Self::coordinate_groups(&values)?;
+        let mut joint = groups.first()?.0.clone();
+        for (g, _) in &groups[1..] {
+            if !joint.same_root(g) {
+                joint = Generator::joined(&joint, g).ok()?.field;
+            }
+        }
+        for (g, indices) in groups {
+            if joint.same_root(&g) {
+                continue;
+            }
+            let map = Generator::joined(&g, &joint).ok()?;
+            if !joint.same_root(&map.field) {
+                return None;
+            }
+            for i in indices {
+                let v = values[i].0.as_ref().ok()?;
+                *values[i] = Self(Ok(lift(v, &joint, &map.left).ok()?));
+            }
+        }
+        for (i, x) in copies {
+            *x = values[i].clone();
+        }
+        Some(())
+    }
     pub fn common_field<'a>(values: impl IntoIterator<Item = &'a Self>) -> Result<(), String> {
+        FieldPreflight::default().check(values)
+    }
+}
+impl FieldPreflight {
+    pub(crate) fn check<'a>(
+        &mut self,
+        values: impl IntoIterator<Item = &'a Real>,
+    ) -> Result<(), String> {
         let mut fields: Vec<Arc<Field>> = Vec::new();
         for value in values {
             let v = value.0.as_ref().map_err(Clone::clone)?;
@@ -1064,7 +1265,7 @@ impl Real {
             return Ok(());
         }
         if fields.iter().any(|f| f.generator.is_some()) {
-            algebraic_closure(&fields)?;
+            algebraic_closure(&fields, self)?;
             if fields.iter().all(|f| f.roots.is_empty()) {
                 return Ok(());
             }
@@ -1086,6 +1287,8 @@ impl Real {
         }
         Ok(())
     }
+}
+impl Real {
     fn sign(&self) -> Ordering {
         let v = self
             .0
@@ -1181,6 +1384,11 @@ impl fmt::Display for Real {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
             Ok(v) => {
+                if v.field.roots.is_empty() {
+                    if let Some(image) = v.coordinate_image() {
+                        return f.write_str(&expression(&image.field, 0, &image.coefficients));
+                    }
+                }
                 let text = expression(&v.field, v.field.roots.len(), &v.coefficients);
                 if let Some(g) = &v.field.generator {
                     if text.matches("alg(").nth(1).is_some() {

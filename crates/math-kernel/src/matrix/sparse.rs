@@ -1,6 +1,7 @@
 //! Exact row-oriented sparse arithmetic. The leading-column queues
 //! separate disconnected row/column blocks without permuting variables.
 //! The right side is always carried along, never used to select pivots.
+mod pairs;
 use super::{
     cost, Budget, Complex, Matrix, Mode, DENSE_LIMIT, EXTENDED_WORK_LIMIT, SPARSE_ENTRIES,
 };
@@ -84,6 +85,45 @@ fn account(fill: &mut usize, old: usize, new: usize) -> Result<(), String> {
         return Err(FILL.into());
     }
     Ok(())
+}
+
+fn scalar_reduction(
+    n: usize,
+    mode: Mode,
+    pivots: Vec<usize>,
+    order: Vec<usize>,
+    mut det: Complex,
+) -> Reduction {
+    if mode == Mode::Determinant {
+        if pivots.len() < n {
+            det = Complex::zero();
+        } else {
+            // Parity of the row permutation (pivot columns stay ordered).
+            let mut seen = vec![false; n];
+            let mut odd = false;
+            for i in 0..n {
+                if seen[i] {
+                    continue;
+                }
+                let mut k = i;
+                while !seen[k] {
+                    seen[k] = true;
+                    k = order[k];
+                    if k != i {
+                        odd = !odd;
+                    }
+                }
+            }
+            if odd {
+                det = Complex::zero().sub(&det);
+            }
+        }
+    }
+    Reduction {
+        pivots,
+        rows: Vec::new(),
+        det,
+    }
 }
 
 impl Sparse {
@@ -205,6 +245,11 @@ impl Sparse {
             return Err("undefined: unequal system rows".into());
         }
         let full = matches!(mode, Mode::Inverse | Mode::Reduce);
+        if !full && rhs.is_none() {
+            if let Some(result) = pairs::eliminate(self, mode, &mut Budget(EXTENDED_WORK_LIMIT)) {
+                return Ok(result);
+            }
+        }
         let mut work = Budget(EXTENDED_WORK_LIMIT);
         let mut rows = self.rows.clone();
         if let Some(b) = rhs {
@@ -288,37 +333,8 @@ impl Sparse {
         if mode == Mode::Inverse && rank != n {
             return Err(SINGULAR.into());
         }
-        if mode == Mode::Determinant {
-            if rank < n {
-                det = Complex::zero();
-            } else {
-                // Parity of the row permutation (pivot columns stay ordered).
-                let mut seen = vec![false; n];
-                let mut odd = false;
-                for i in 0..n {
-                    if seen[i] {
-                        continue;
-                    }
-                    let mut k = i;
-                    while !seen[k] {
-                        seen[k] = true;
-                        k = order[k];
-                        if k != i {
-                            odd = !odd;
-                        }
-                    }
-                }
-                if odd {
-                    det = Complex::zero().sub(&det);
-                }
-            }
-        }
         if !full {
-            return Ok(Reduction {
-                pivots,
-                rows: Vec::new(),
-                det,
-            });
+            return Ok(scalar_reduction(n, mode, pivots, order, det));
         }
         if rhs.is_some()
             && rows

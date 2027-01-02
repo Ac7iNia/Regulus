@@ -1,10 +1,12 @@
 import {FlowTape} from '../riemannian/flows-tape.ts';
 import {fractions} from '../riemannian/atlas-identities.ts';
+import {divide,encode} from '../roots.ts';
 import {ball,ballBinary,decimalBall,type NumericBall as B} from './ball.ts';
 import {dd,ddAdd,ddMul,ddSub,type DD} from './dd.ts';
 import {numericCertificate} from './certificate.ts';
+import {solveAffine} from './validated-affine.ts';
 import {checkValidation,intervalValues} from './validated-taylor.ts';
-import type {JetProgram} from './jet-program.ts';
+import {JetProgram} from './jet-program.ts';
 import type {OdeProblem,OdeOptions} from './ode.ts';
 
 type Options=Pick<OdeOptions,'mode'|'budget'|'initialRadii'|'maxSteps'>;
@@ -56,13 +58,9 @@ function checkFactors(p:JetProgram){
   }
 }
 
-/** Let p(t) be a reference curve, and s the increasing integration
- * distance. If mu_inf(direction * Df) <= -k on a full tube about p,
- * D+||y-p|| <= -k ||y-p|| + ||f(p,t)-p'||. A strict inward inequality
- * proves existence throughout the tube, even across a stiff initial layer. */
-export function solveContractive(problem:OdeProblem,options:Options&{
-  reference?:JetProgram;tubeRadius?:number;
-}={}){
+function prepareTube(problem:OdeProblem,options:Options&{
+  reference?:JetProgram;tubeRadius?:number;tubeRadii?:readonly number[];
+},refine=false){
   const {program,n,t0,end,first,charge,count}=prepare(problem,options);
   intervalValues(program,[...first,exact(t0)]);
   const mode=options.mode??'f64',direction=Math.sign(ddSub(end,t0).hi)||1;
@@ -72,10 +70,12 @@ export function solveContractive(problem:OdeProblem,options:Options&{
   checkFactors(program);if(reference)checkFactors(reference);
   const path=(t:B)=>reference?intervalValues(reference,[t]):first.map(()=>exact(0));
   const time=hull(t0,end),center=path(time),base=path(exact(t0));
-  const initial=Math.max(...first.map((x,i)=>mag(sub(x,base[i]))));
+  const offsets=first.map((x,i)=>mag(sub(x,base[i]))),initial=Math.max(...offsets);
   const tube=options.tubeRadius??(initial?1.25*initial:1e-8);
-  if(!(tube>initial&&Number.isFinite(tube)))throw new RangeError('收缩管未严格包含初值区间');
-  const box=[...center.map(x=>add(x,ball(0,tube,'dd'))),time];
+  const radii=options.tubeRadii===undefined?first.map(()=>tube):Array.from(options.tubeRadii);
+  if(radii.length!==n||radii.some((r,i)=>!(r>offsets[i]&&Number.isFinite(r))))
+    throw new RangeError('管半径未严格包含初值区间');
+  const box=[...center.map((x,i)=>add(x,ball(0,radii[i],'dd'))),time];
   // Keep the original tape, including independent pole guards. Inlining
   // and differentiating alone can simplify expressions on this path.
   charge();intervalValues(program,box);
@@ -84,6 +84,42 @@ export function solveContractive(problem:OdeProblem,options:Options&{
   if(jac.registers.length>16384)throw new RangeError('收缩导数超出预算');
   charge();
   const J=intervalValues(jac,box);
+  const a=new FlowTape(),[s]=a.locals(1),p=reference?a.inline(reference,[s]):first.map(()=>a.zero);
+  const field=a.inline(program,[...p,s]);
+  const defectTape=a.program(field.map((v,i)=>a.sub(v,a.partial(p[i],0))),1,1,'dd');
+  charge();
+  const defects=intervalValues(defectTape,[time]).map(mag);
+  // The original domains were checked on the full tube above. A common
+  // reference can make the residual constant after substitution, even
+  // if ordinary interval arithmetic sees two unrelated copies of time.
+  if(refine&&defects.some(Boolean)&&defectTape.registers.length<=512){
+    charge();
+    try{
+      const {evaluate,variables,same,zero,ring}=fractions(1,[]);
+      evaluate(defectTape,variables).forEach((z,i)=>{
+        if(same(z,zero)){defects[i]=0;return;}
+        const entry=z.den.entries().next().value;
+        if(!entry)return;
+        const numerator=z.num.get(entry[0]);
+        if(!numerator)return;
+        const q=divide(numerator.value,entry[1].value);
+        if(same(z,{num:ring.scalar(q),den:ring.scalar()}))
+          defects[i]=Math.min(defects[i],mag(decimalBall(encode(q),'dd')));
+      });
+    }catch(error){if(!(error instanceof RangeError))throw error;}
+  }
+  return {n,t0,end,first,charge,count,mode,direction,path,offsets,initial,tube,radii,J,defects};
+}
+
+/** Let p(t) be a reference curve, and s the increasing integration
+ * distance. If mu_inf(direction * Df) <= -k on a full tube about p,
+ * D+||y-p|| <= -k ||y-p|| + ||f(p,t)-p'||. A strict inward inequality
+ * proves existence throughout the tube, even across a stiff initial layer. */
+export function solveContractive(problem:OdeProblem,options:Options&{
+  reference?:JetProgram;tubeRadius?:number;
+}={}){
+  const {n,t0,end,first,charge,count,mode,direction,path,initial,tube,J,defects}=
+    prepareTube(problem,{...options,tubeRadii:undefined});
   let contraction=Infinity;
   for(let i=0;i<n;i++){
     const d=J[i*n+i];
@@ -94,11 +130,7 @@ export function solveContractive(problem:OdeProblem,options:Options&{
     if(!(k>0&&-proof.mid.hi>up(Math.abs(proof.mid.lo)+proof.radius)))throw new RangeError('区间无法证明严格收缩');
     contraction=Math.min(contraction,k);
   }
-  const a=new FlowTape(),[s]=a.locals(1),p=reference?a.inline(reference,[s]):first.map(()=>a.zero);
-  const field=a.inline(program,[...p,s]);
-  const defectTape=a.program(field.map((v,i)=>a.sub(v,a.partial(p[i],0))),1,1,'dd');
-  charge();
-  const defect=Math.max(...intervalValues(defectTape,[time]).map(mag));
+  const defect=Math.max(...defects);
   const floor=defect?mag(ballBinary('/',exact(defect),exact(contraction))):0;
   if(!(floor<tube))throw new RangeError('参考曲线残差未通过收缩管内向验证');
   function range(from:DD,to:DD){
@@ -127,9 +159,68 @@ export function solveContractive(problem:OdeProblem,options:Options&{
     certificate,state,absoluteError,start:{...t0},end:{...end},steps:count(),range,at};
 }
 
+/** Componentwise comparison for a nonlinear stiff field. In increasing
+ * integration distance s, e=abs(y-p) satisfies D+e <= M e + d throughout
+ * the proposed tube. M has nonnegative off-diagonals, so exp(s M)>=0
+ * entrywise even when a slow mode grows. R'=M R+d, R(0)>=e(0) gives
+ * the pointwise bound. A second affine solve controls the entire path. */
+export function solveStiff(problem:OdeProblem,options:Options&{
+  reference?:JetProgram;tubeRadii?:readonly number[];
+}={}){
+  const {n,t0,end,first,charge,count,mode,direction,path,offsets,radii,J,defects}=
+    prepareTube(problem,options,true);
+  const upper=(x:B)=>{
+    if(!x.radius&&!x.mid.lo)return x.mid.hi;
+    const y=x.mid.hi+up(Math.abs(x.mid.lo)+x.radius);
+    return y<0?y*(1-16*Number.EPSILON)+8*Number.MIN_VALUE:up(y);
+  };
+  const M=first.map((_,i)=>first.map((_,j)=>{
+    const x=J[i*n+j];
+    return i!==j?mag(x):upper(direction>0?x:sub(exact(0),x));
+  }));
+  function comparison(initial:number[],source:number[]){
+    const tape=new FlowTape(),x=tape.locals(n);
+    const outputs=M.map((row,i)=>row.reduce((acc,m,j)=>tape.add(acc,
+      tape.mul(tape.constant(direction*m),x[j])),tape.constant(direction*source[i])));
+    const program=tape.program(outputs,1,1,'dd');
+    const solution=solveAffine({program,initial,t0,tMax:end},{mode:'dd'},charge);
+    const endpoint=solution.state.map((v,i)=>ball(v,solution.absoluteError[i],'dd'));
+    return (t:DD)=>ddSub(t,end).hi?solution.at(t):endpoint;
+  }
+  // R'(s)=exp(s M)(M R(0)+d). Replace only its initial derivative
+  // by the positive part. Then Z'=M Z+(M R(0)+d)_+, Z(0)=0 has
+  // Z'>=0 and R(t)<=R(a)+Z(b)-Z(a) on any [a,b] in elapsed time.
+  const growth=M.map((row,i)=>Math.max(0,upper(row.reduce((a,m,j)=>
+    add(a,ballBinary('*',exact(m),exact(offsets[j]))),exact(defects[i])))));
+  const Z=growth.some(Boolean)?comparison(first.map(()=>0),growth):()=>first.map(()=>exact(0));
+  const total=Z(end);
+  if(total.some((z,i)=>!(upper(add(z,exact(offsets[i])))<radii[i])))
+    throw new RangeError('比较方程无法证明解在验证管内');
+  const R=comparison(offsets,defects);
+  function range(from:DD,to:DD){
+    charge();
+    let x=scalar(from),y=scalar(to);
+    if(direction*ddSub(x,y).hi>0)[x,y]=[y,x];
+    if(direction*ddSub(x,t0).hi<0||direction*ddSub(end,y).hi<0)throw new RangeError('刚性验证时间越界');
+    if(!ddSub(y,t0).hi)return first.map(v=>({...v,mid:{...v.mid}}));
+    const error=R(x),span=ddSub(x,y).hi!==0;
+    const start=span?Z(x):[],stop=span?Z(y):[];
+    return path(hull(x,y)).map((v,i)=>{
+      const bound=span?add(error[i],sub(stop[i],start[i])):error[i];
+      return add(v,ball(0,Math.min(mag(bound),radii[i]),'dd'));
+    });
+  }
+  const at=(time:DD)=>range(time,time);
+  const endpoint=at(end),state=endpoint.map(x=>mode==='dd'?{...x.mid}:dd(x.mid.hi));
+  const absoluteError=endpoint.map((x,i)=>mag(sub(x,exact(state[i]))));
+  const bound=Math.max(...absoluteError);
+  return {method:'stiff-comparison' as const,tubeRadii:radii.slice(),defects,absoluteError,
+    certificate:numericCertificate(mode,bound,bound),state,start:{...t0},end:{...end},steps:count(),range,at};
+}
+
 /** Explicit continuation only. Each division must be removable on its
  * own, not merely cancelled by a later zero. Exact polynomial division in
- * all state coordinates and time proves the unique continuous extension
+ * all state coordinates, time and entire analytic atoms gives an extension
  * from the dense original domain. Unused guard registers stay binding. */
 export function regularized(problem:OdeProblem,options:Options={}){
   const {program,n,first,t0,end,radii,charge}=prepare(problem,options);
@@ -146,22 +237,41 @@ export function regularized(problem:OdeProblem,options:Options={}){
   }
   if(!division.length||division.length>64)throw new RangeError('多项式延拓需要 1 至 64 个商');
   charge();
-  const {evaluate,ring,variables}=fractions(n+1);
+  const analytic=program.registers.some(r=>r.literal==='pi'||r.literal==='e'||
+    !['constant','local','neg','+','-','*','/'].includes(r.op));
+  if(analytic){
+    checkFactors(program);
+    // A nonzero formal polynomial in sin, exp, ... may vanish identically
+    // after substitution. Require a single *rigorously regular* input for
+    // every original quotient. Once extended by the identities below,
+    // every divisor is real analytic on connected R^(n+1), so its zero
+    // set has empty interior. The common original domain is thus dense.
+    let regular=false;
+    for(let k=0;k<8&&!regular;k++){
+      charge();
+      const probe=Array.from({length:n+1},(_,i)=>exact((k%2?-1:1)*k*(i+1)/16));
+      try{intervalValues(program,probe);regular=true;}
+      catch(error){if(!(error instanceof RangeError))throw error;}
+    }
+    if(!regular)throw new RangeError('无法证明解析延拓的原定义域稠密');
+  }
+  const {evaluate,ring,variables,atoms}=fractions(n+1,analytic?[]:undefined);
   const results=[...division,...program.results];
   // A hole can coincide with the initial state. Before evaluating there,
   // fractions rejects identically zero divisors on the original tape.
   // Verify each intermediate quotient separately, even if later erased.
   const expanded=Object.assign(program,{results});
-  const polynomials=evaluate(expanded,variables).map(({num,den})=>{
+  function polynomial({num,den}:typeof variables[number]){
     charge();
     const {r,q}=ring.divide(num,[den]);
     if(r.size||ring.sub(num,ring.mul(den,q[0])).size)
       throw new RangeError('非零余式, 无法排除原式真实奇点');
     return q[0];
-  });
+  }
+  const polynomials=evaluate(expanded,variables).map(polynomial);
   const tape=new FlowTape(),x=tape.locals(n+1);
   let size=0;
-  const outputs=polynomials.slice(division.length).map(p=>{
+  function emit(p:ReturnType<typeof polynomial>){
     let sum=tape.zero;
     for(const {powers,value:[a,b]} of p.values()){
       size+=1+powers.reduce((s,k)=>s+k,0);
@@ -172,9 +282,22 @@ export function regularized(problem:OdeProblem,options:Options={}){
       sum=tape.add(sum,term);
     }
     return sum;
-  });
+  }
+  // Rebuild the operands of the atoms before using them in later
+  // polynomials. The reconstructed tape contains no removable division.
+  for(const {op,argument} of atoms){
+    if(op==='pi'||op==='e'){
+      const register=program.registers.find(r=>r.literal===op)!;
+      x.push(tape.constant(dd(register.high,register.low),op));
+    }else{
+      const unary=new JetProgram([{op:'local',axis:0},{op:'unary',operator:op,a:0}],[1],1,1,'dd');
+      x.push(tape.inline(unary,[emit(polynomial(argument))])[0]);
+    }
+  }
+  const outputs=polynomials.slice(division.length).map(emit);
   const field=tape.program(outputs,1,1,options.mode??'f64');
   intervalValues(field,[...first,exact(t0)]);
   const source={initial:first.map(v=>v.mid),t0,tMax:end,program:field};
-  return {source,radii,extension:{kind:'continuous-polynomial' as const,divisions:division}};
+  const kind=analytic?'continuous-analytic' as const:'continuous-polynomial' as const;
+  return {source,radii,extension:{kind,divisions:division}};
 }

@@ -1,6 +1,7 @@
 import {dd,ddAdd,ddMul,ddSub,type DD} from '../numeric/dd.ts';
 
 type Sample={value:number;derivative:number;velocity:number;negative:(s:number)=>number|undefined};
+export class JacobiResolutionError extends RangeError {}
 const half=dd(.5),middle=(a:DD,b:DD)=>ddMul(half,ddAdd(a,b));
 
 /** Independent of Cayley samples and candidate roots. Each accepted
@@ -18,7 +19,7 @@ export function census<S extends Sample>(from:DD,to:DD,width:number,
       const value=rank(read(t));
       if(value!==undefined)return {t,value};
     }
-    throw new RangeError('共轭区间无法证明内部切分点正则');
+    throw new JacobiResolutionError('共轭区间无法证明内部切分点正则');
   }
   function refine(a:DD,b:DD,l:number,r:number,rank:(s:S)=>number|undefined){
     const target=Math.min(width,ddSub(b,a).hi/32);
@@ -31,7 +32,7 @@ export function census<S extends Sample>(from:DD,to:DD,width:number,
         return;
       }else throw new RangeError('共轭根数与区间单调性不符');
     }
-    if(ddSub(b,a).hi>target)throw new RangeError('共轭区间无法细化');
+    if(ddSub(b,a).hi>target)throw new JacobiResolutionError('共轭区间无法细化');
     record(a,b,l-r);
   }
   function visit(a:DD,b:DD,depth:number){
@@ -59,6 +60,6 @@ export function census<S extends Sample>(from:DD,to:DD,width:number,
     visit(a,t,depth+1);visit(t,b,depth+1);
   }
   if(!base(from)&&!read(from).value||!base(to)&&!read(to).value)
-    throw new RangeError('共轭区间端点无法与零点分离');
+    throw new JacobiResolutionError('共轭区间端点无法与零点分离');
   if(ddSub(to,from).hi>0)visit(from,to,0);
 }

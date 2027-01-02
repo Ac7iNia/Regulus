@@ -1,4 +1,7 @@
 //! Scalar expression parser and rational-square certification.
+pub use crate::algebraic::basis::{
+    intersection_certificate, CommonImage, IntersectionCertificate, JointEmbedding,
+};
 pub use crate::tower::Real;
 use num_rational::BigRational as Q;
 use num_traits::{Signed, ToPrimitive};

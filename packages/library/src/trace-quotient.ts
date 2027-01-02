@@ -1,10 +1,12 @@
 import {mathLimits,type IdealSolution} from '@projective3d/contracts';
 import {standardBoxes} from './ag-invariants.ts';
+import {projectedSlice,projectionLengths} from './local-projection.ts';
+import {mixedTrace,smallSupport} from './local-mixed-trace.ts';
 import {oversizedCoefficient,type Ring} from './ideal.ts';
 import {powerRows} from './power-quotient.ts';
 import {squareRoot} from './section-elimination.ts';
 import {coefficient,fraction,gcd,numeric,plus,times,type Polynomial as P,type Rational as Q} from './polynomial.ts';
-import {add,common,compare,decompose,divide,divRem,encode,isolatedCoordinates,midpoint,negate,
+import {add,common,compare,decompose,divide,divRem,encode,extensionProduct,isolatedCoordinates,midpoint,negate,
   one,quotient,rationalRoots,rootTest,scale,selectedInterval,valueAt,zero,type Interval,type Poly} from './roots.ts';
 
 type Exponents=number[];
@@ -173,7 +175,7 @@ function traceTable(r:Ring,basis:P[],length:number){
   }
   const trace=dual[0];
   if(compare(trace.get(0)??zero,[BigInt(length),1n]))throw new Error('恒等算子的迹与商代数长度不符');
-  return {trace,apply,power,edges};
+  return {trace,apply,power,edges,monomials};
 }
 
 // The kernel of (a,b) -> Tr(ab) is precisely the nilradical in
@@ -209,6 +211,41 @@ function radical(r:Ring,{trace,apply}:ReturnType<typeof traceTable>){
   return {size:standard.length,basis,standard,reduce};
 }
 
+// On the reduced support h = numerator/f' takes the actual lengths
+// as its values. Its minimal polynomial has exactly those distinct
+// integers as roots, so a large length does not require a linear scan.
+// Recheck every candidate using the numerator identity below.
+function lengthValues(r:Ring,f:Poly,derivative:Poly,numerator:Poly,length:number){
+  const entries=(p:Poly)=>new Map([...p.entries()].filter(([,q])=>q[0]));
+  const timesMod=(p:Poly,q:Poly)=>{
+    r.spend(p.length*q.length+Math.max(0,p.length+q.length-f.length)*f.length);
+    return divRem(extensionProduct(p,q),f).r.map(checked);
+  };
+  const solve=echelon(r);
+  let v=derivative;
+  for(let k=1;k<f.length;k++){
+    if(solve(entries(v),true))throw new Error('支撑导数在商中不可逆');
+    v=timesMod(v,[zero,one]);
+  }
+  const h=solve(entries(numerator));
+  if(!h)throw new Error('局部长度函数未能恢复');
+  const reduce=echelon(r);
+  v=[one];
+  for(let k=0;k<f.length;k++){
+    const row=reduce(entries(v),true);
+    if(row){
+      const polynomial=[...row.map(negate),...Array<Q>(k-row.length).fill(zero),one];
+      r.spend(polynomial.length**2);
+      const values=rationalRoots(polynomial);
+      if(values.length!==k||values.some(([n,d])=>d!==1n||n<1n||n>BigInt(length)))
+        throw new Error('局部长度函数的值不是正整数');
+      return values.map(([n])=>Number(n)).sort((a,b)=>a-b);
+    }
+    v=timesMod(v,h);
+  }
+  throw new Error('局部长度函数未得到最小多项式');
+}
+
 // Tr(1/(T-L)) = sum_P length(P)/(T-L(P)). For a separating L, the
 // polynomial numerator at L(P) is length(P) times the derivative of the
 // square-free denominator. GCD extracts each length layer without forming
@@ -227,7 +264,10 @@ function lengthPartition(r:Ring,f:Poly,moments:Poly,length:number){
     if(uniform)return [{layer:f,m:average}];
     const result:{layer:Poly;m:number}[]=[];
     let remaining=f,total=0;
-    for(let m=1;remaining.length>1&&m<=length;m++){
+    const candidates=length>f.length**2&&f.length<=mathLimits.extendedIsolatedDegreeLimit+1?
+      lengthValues(r,f,derivative,numerator,length):undefined;
+    for(let i=0;remaining.length>1&&i<(candidates?.length??length);i++){
+      const m=candidates?.[i]??i+1;
       r.spend((remaining.length-1)*f.length);
       const layer=common(remaining,add(numerator,scale(derivative,[-BigInt(m),1n])));
       if(layer.length<2)continue;
@@ -243,13 +283,12 @@ function lengthPartition(r:Ring,f:Poly,moments:Poly,length:number){
 
 function layers(r:Ring,f:Poly,moments:Poly,length:number){
   const {derivative,numerator,uniform,average,split}=lengthPartition(r,f,moments,length);
-  const factors:NonNullable<IdealSolution['complex']>['factors']=[];
-  const tests:{multiplicity:number;test:ReturnType<typeof rootTest>}[]=[];
   // A binomial and its derivative have a constant-length remainder
   // sequence. Reserve a dense elimination budget for other large rows.
   const large=derivative.length>mathLimits.extendedIsolatedDegreeLimit;
   if(large)r.spend(f.filter(q=>q[0]).length===2?8*f.length:f.length**2);
   const {roots,factors:distinct}=decompose(f);
+  const factors:NonNullable<IdealSolution['complex']>['factors']=[];
   if(distinct.length!==1||distinct[0].multiplicity!==1)throw new Error('分离多项式有重根');
   // Equal local lengths are especially common for thickened covers.
   // The numerator identity certifies uniformity without one gcd per layer.
@@ -275,7 +314,13 @@ function layers(r:Ring,f:Poly,moments:Poly,length:number){
       {coefficients:g.map(encode),multiplicity:m,nonReal:g.length-roots.length});
     return {factors,roots:roots.map(p=>({...p,multiplicity:p===root?Number(e):m}))};
   }
-  for(const {layer,m} of split()){
+  return fromPartition(roots,split());
+}
+
+function fromPartition(roots:ReturnType<typeof decompose>['roots'],partition:{layer:Poly;m:number}[]){
+  const factors:NonNullable<IdealSolution['complex']>['factors']=[];
+  const tests:{multiplicity:number;test:ReturnType<typeof rootTest>}[]=[];
+  for(const {layer,m} of partition){
     const test=rootTest(layer),nonReal=layer.length-1-roots.filter(p=>test(p.interval)).length;
     tests.push({multiplicity:m,test});
     factors.push({coefficients:layer.map(encode),multiplicity:m,nonReal});
@@ -416,16 +461,19 @@ function verify(r:Ring,system:P[],f:Poly,coords:Poly[],separator:Separator){
     }
     return dense(out);
   };
+  function multiplyPower(term:Poly,base:Poly,k:number){
+    if(!Number.isSafeInteger(k)||k<0)throw new Error('坐标回代指数无效');
+    for(let j=k;j;j=Math.floor(j/2)){
+      r.spend(1);
+      if(j%2)term=mul(term,base);
+      if(j>1)base=mul(base,base);
+    }
+    return term;
+  }
   let identity:Poly=[];
   for(const {q,powers} of separator){
     let term=[q];
-    for(const [i,k] of powers){
-      let base=coords[i];
-      for(let j=k;j;j>>=1){
-        if(j&1)term=mul(term,base);
-        if(j>1)base=mul(base,base);
-      }
-    }
+    for(const [i,k] of powers)term=multiplyPower(term,coords[i],k);
     identity=add(identity,term);
   }
   const parameter=d===1?[negate(f[0])]:[zero,one];
@@ -436,6 +484,9 @@ function verify(r:Ring,system:P[],f:Poly,coords:Poly[],separator:Separator){
     for(const {powers,value} of row.values()){
       let product:Poly=[value];
       for(const [i,k] of powers.entries())if(k){
+        // A sparse input can have a huge redundant multiple even
+        // when the reduced coordinate algebra is tiny.
+        if(k>64){product=multiplyPower(product,coords[i],k);continue;}
         const powers=cached[i];
         while(powers.length<=k)powers.push(mul(powers.at(-1)!,coords[i]));
         product=mul(product,powers[k]);
@@ -614,12 +665,61 @@ function relativeTraces(r:Ring,full:P[],away:P[],previous:P[],length:number){
   return {slice,axes,degree,rows,table:traceTable(r,slice,degree)};
 }
 
+// All three functionals can be evaluated on the same monomial list.
+// The difference (not the two individual traces) descends to the
+// support of the slice, even if the complement has the same projections.
+function mixedSlice(r:Ring,full:P[],away:P[],previous:P[],length:number){
+  const count=(basis:P[])=>{
+    const {rank,degree}=standardBoxes(r,basis);
+    if(rank>0||degree>BigInt(Number.MAX_SAFE_INTEGER))throw new Error('截片长度不可用');
+    return Number(degree);
+  };
+  const total=count(full),other=count(away);
+  if(total-other!==length)return;
+  const slice=r.sparseBasisRing().basis([...previous,...full]),degree=count(slice);
+  const compact=smallSupport(r,slice,echelon);
+  if(!compact||degree<1||degree>length)return;
+  const table=traceTable(r,compact.basis,compact.length);
+  const target=mixedTrace(r,full,total,table.monomials);
+  if(other)addScaled(target,mixedTrace(r,away,other,table.monomials),negate(one));
+  const trace=mixedTrace(r,slice,degree,table.monomials);
+  return {table:{...table,trace},target,slice,degree};
+}
+
 // The restriction of the trace difference to the slice S is supported
 // on its reduced points. Find h with Tr_S(h*g)=Tr_full(g)-Tr_away(g)
 // for every standard monomial g. Over C the point idempotents imply
 // h(P)=length_full(P)/length_S(P). This also works when different
 // coefficient embeddings have the same geometric coordinates.
 export function localLengthRatios(r:Ring,full:P[],away:P[],previous:P[],length:number):Separator{
+  if(length>2048)try{
+    const result=r.optional(40000,()=>{
+      const data=projectedSlice(r,full,away,previous,length);
+      if(!data){
+        const mixed=mixedSlice(r,full,away,previous,length);
+        if(mixed)return traceRatio(r,mixed.table,mixed.target);
+        return;
+      }
+      const {support:{f,radical,axis,layers},projected}=data;
+      const rows:{basis:P[];size:number;weight:Q}[]=[];
+      for(const cut of layers)for(const part of projected){
+        r.spend(cut.layer.length*part.layer.length);
+        const commonLayer=common(cut.layer,part.layer),size=commonLayer.length-1;
+        if(!size)continue;
+        if(part.m<cut.m)return;
+        const p:P=new Map();
+        commonLayer.forEach((q,k)=>r.append(p,r.names.map((_,i)=>i===axis?k:0),q));
+        const basis=r.basis([...radical,p]);
+        if(standardBoxes(r,basis).degree!==BigInt(size))return;
+        rows.push({basis,size,weight:fraction(BigInt(part.m),BigInt(cut.m))});
+      }
+      if(rows.reduce((s,p)=>s+p.size,0)!==f.length-1)return;
+      // Trace on the reduced support has weight one at each point.
+      // The desired value is a ratio, which need not be integral.
+      return pairedLengths(r,traceTable(r,radical,f.length-1),rows);
+    });
+    if(result)return result;
+  }catch{ /* A nonseparating projection may still admit direct trace pairing. */ }
   const {table,rows}=relativeTraces(r,full,away,previous,length);
   return pairedLengths(r,table,rows);
 }
@@ -634,8 +734,8 @@ export function layerLengths(r:Ring,reduced:P[],size:number,rows:{basis:P[];size
   return pairedLengths(r,table,rows);
 }
 
-function pairedLengths(r:Ring,table:ReturnType<typeof traceTable>,rows:ReturnType<typeof relativeTraces>['rows']):Separator{
-  const {standard,reduce}=radical(r,table),target:Column=new Map();
+function pairedLengths(r:Ring,table:ReturnType<typeof traceTable>,rows:{basis:P[];size:number;weight:number|Q}[]):Separator{
+  const target:Column=new Map();
   for(const {basis,size,weight} of rows){
     const t=traceTable(r,basis,size),vectors=[t.trace];
     // The slice monomial tree has no transverse powers. Each block can
@@ -643,9 +743,14 @@ function pairedLengths(r:Ring,table:ReturnType<typeof traceTable>,rows:ReturnTyp
     for(const {parent,axis} of table.edges)vectors.push(t.apply(vectors[parent],axis));
     vectors.forEach((v,i)=>{
       const q=v.get(0);
-      if(q)accumulate(target,i,times(q,[BigInt(weight),1n]));
+      if(q)accumulate(target,i,times(q,typeof weight==='number'?[BigInt(weight),1n]:weight));
     });
   }
+  return traceRatio(r,table,target);
+}
+
+function traceRatio(r:Ring,table:ReturnType<typeof traceTable>,target:Column):Separator{
+  const {standard,reduce}=radical(r,table);
   const h=reduce(target);
   if(!h)throw new Error('全片迹未能降至截片支撑');
   return h.flatMap((q,j):Separator=>q[0]?[{
@@ -658,6 +763,31 @@ function pairedLengths(r:Ring,table:ReturnType<typeof traceTable>,rows:ReturnTyp
 // Recover Tr(T^k) on the original local algebras by subtracting the trace
 // on the open complement, even if T takes the same value on both sets.
 export function localLengthLayers(r:Ring,full:P[],away:P[],previous:P[],support:number,length:number){
+  if(length>2048){
+    const data=projectedSlice(r,full,away,previous,length);
+    if(data&&data.support.f.length===support+1){
+      const {axis,f,coords,layers:cuts}=data.support;
+      const terms:Separator=[{q:one,powers:[[axis,1]]}];
+      return {terms,coords,sliceFactors:()=>fromPartition(decompose(f).roots,cuts).factors,
+        factors:data.projected.map(({layer,m})=>({coefficients:layer.map(encode),multiplicity:m}))};
+    }
+    const mixed=mixedSlice(r,full,away,previous,length);
+    if(mixed){
+      const {table,target,slice,degree}=mixed;
+      if(radical(r,table).size!==support)throw new Error('截片支撑点数不符');
+      const {terms,f,coords,moments}=primitive(r,table,support);
+      verify(r,slice,f,coords,terms);
+      const all:Poly=[];
+      let vector=target;
+      for(let i=0;i<support;i++){
+        all.push(vector.get(0)??zero);
+        if(i+1<support)vector=advance(r,table,vector,terms);
+      }
+      const partitions=lengthPartition(r,f,all,length).split();
+      return {terms,coords,sliceFactors:()=>layers(r,f,moments,degree).factors,
+        factors:partitions.map(({layer,m})=>({coefficients:layer.map(encode),multiplicity:m}))};
+    }
+  }
   const {table,rows,degree,slice,axes}=relativeTraces(r,full,away,previous,length);
   if(radical(r,table).size!==support)throw new Error('截片支撑点数不符');
   const {terms:all,f,coords,moments:sliceMoments}=primitive(r,table,support);
@@ -698,10 +828,15 @@ export function reducedSupportMap(r:Ring,system:P[],expected:number){
 // Keep the separating element as a polynomial of the original ring.
 // A factor in the parameter can then be pulled back to split the full
 // (possibly nonreduced) quotient, not merely its list of real points.
-export function supportParameter(r:Ring,basis:P[],length:number){
+function parameterData(r:Ring,basis:P[],length:number){
   if(length>2048||length*r.names.length>16384)throw new Error('准素分解的有限商超过预算');
   const table=traceTable(r,basis,length),reduced=radical(r,table);
-  const {f,coords,terms}=primitive(r,table,reduced.size);
+  const {f,coords,terms,moments}=primitive(r,table,reduced.size);
+  return {f,coords,terms,moments,radical:reduced.basis};
+}
+
+export function supportParameter(r:Ring,basis:P[],length:number){
+  const {f,coords,terms,radical}=parameterData(r,basis,length);
   verify(r,basis,f,coords,terms);
   const parameter:P=new Map();
   for(const {q,powers} of terms){
@@ -709,7 +844,25 @@ export function supportParameter(r:Ring,basis:P[],length:number){
     for(const [i,k] of powers)h[i]+=k;
     r.append(parameter,h,q);
   }
-  return {f,coords,parameter,radical:reduced.basis};
+  return {f,coords,parameter,radical};
+}
+
+// Keep the trace of the original quotient even when its geometric
+// support is reduced. One separator suffices for all local lengths.
+export function layeredParameter(r:Ring,basis:P[],length:number){
+  const {f,coords,terms,moments}=parameterData(r,basis,length);
+  const parts=length===f.length-1?[{layer:f,m:1}]:lengthPartition(r,f,moments,length).split();
+  // Successive exact gcd divisions partition the entire square-free
+  // support. Verify the inverse and every basis row modulo each factor
+  // before storing any map. This avoids multiplying dense CRT residues.
+  return parts.map(({layer,m})=>{
+    const maps=layer===f?coords:coords.map(p=>{
+      r.spend(1+layer.length*Math.max(0,p.length-layer.length+1));
+      return divRem(p,layer).r.map(checked);
+    });
+    verify(r,basis,layer,maps,terms);
+    return {f:layer,m,coords:maps};
+  });
 }
 
 // Keep Cartesian products and explicit graphs on cheaper paths before
@@ -767,7 +920,10 @@ function displayAt(p:Poly,t:Q){
 // contributes one copy of that quotient, even if it was nonreduced.
 // Additional equations must be verified monomials in the same parameters.
 function powerTrace(r:Ring,source:P[],full?:{basis:P[];count:bigint}){
-  const powers=powerRows(r,source);
+  // Some equations vanish identically on a chart. They impose no
+  // parameter condition and must not prevent recognition of powers.
+  if(source.length>80)return;
+  const powers=powerRows(r,source.filter(p=>p.size));
   if(!powers)return;
   const {rows,weight,factors}=powers;
   const compact=r.basis(rows),{rank,degree}=standardBoxes(r,compact);
@@ -789,15 +945,102 @@ function powerTrace(r:Ring,source:P[],full?:{basis:P[];count:bigint}){
   return result;
 }
 
+// For G_i independent of W and W^d in I=(W^k_i G_i), the W^j summand
+// is the quotient by all G_i with k_i <= j. Compute these blocks from
+// the original generators before a dense basis can obscure the grading.
+// Every block is supported on the first one. Thus all traces descend to
+// the compact parameter quotient, whose nilpotents have trace zero.
+function gradedTrace(r:Ring,source:P[],axis:number){
+  const levels=new Map<number,P[]>();
+  let top=Infinity;
+  for(const p of source){
+    if(!p.size)continue;
+    r.spend(1+p.size);
+    const k=r.leading(p).powers[axis],row:P=new Map();
+    for(const {powers,value} of p.values()){
+      if(powers[axis]!==k)return;
+      const h=powers.slice();h[axis]=0;
+      row.set(h.join(),{powers:h,value});
+    }
+    if(row.size===1&&r.leading(row).powers.every(e=>!e))top=Math.min(top,k);
+    const group=levels.get(k)??[];
+    group.push(row);levels.set(k,group);
+  }
+  if(!Number.isFinite(top)||!levels.has(0))return;
+  const steps=[...levels.keys()].filter(k=>k<=top).sort((a,b)=>a-b);
+  if(steps.length<3)return;
+  const powers=powerRows(r,[r.variable(axis),...levels.get(0)!]);
+  if(!powers)return;
+  const basis=r.basis(powers.rows),{degree,rank}=standardBoxes(r,basis);
+  if(rank!==0||!degree||degree>2048n||degree*BigInt(r.names.length)>16384n)return;
+  const slice=degree*powers.weight;
+  let length=slice*BigInt(steps[1]);
+  const compact=traceTable(r,basis,Number(degree)),trace:Column=new Map(),target:Column=new Map();
+  addScaled(trace,compact.trace,[powers.weight,1n]);
+  addScaled(target,trace,[BigInt(steps[1]),1n]);
+  const work=r.sparseBasisRing();
+  let cuts:P[]=[];
+  for(let i=1;i+1<steps.length;i++){
+    cuts=work.basis([...cuts,...levels.get(steps[i])!]);
+    // Reduce each recovered parameter before expanding its power:
+    // H^m and NF(H)^m are congruent modulo the accumulated cuts.
+    // Repeated division of the expanded polynomial by linear cuts can
+    // otherwise dominate a block whose final quotient is very small.
+    const generators=cuts.slice();
+    for(const {root,exponent} of powers.factors){
+      const p=work.divide(root,cuts).r;
+      if(!p.size)continue;
+      let power=p;
+      for(let k=1;k<exponent;k++)power=work.mul(power,p);
+      generators.push(power);
+    }
+    const rows=work.basis(generators);
+    const {degree:size,rank}=standardBoxes(r,rows);
+    if(rank>0||size>slice)return;
+    if(!size)break;
+    const weight=BigInt(steps[i+1]-steps[i]);
+    length+=weight*size;
+    if(length>BigInt(Number.MAX_SAFE_INTEGER))return;
+    addScaled(target,mixedTrace(r,rows,Number(size),compact.monomials),[weight,1n]);
+  }
+  if(length>BigInt(Number.MAX_SAFE_INTEGER)||compare(target.get(0)??zero,[length,1n]))return;
+  return {slice:Number(slice),length:Number(length),table:{...compact,trace},target};
+}
+
+export function gradedRatios(r:Ring,source:P[],axis:number,slice:number){
+  const data=gradedTrace(r,source,axis);
+  if(!data||data.slice!==slice)return;
+  return {length:data.length,ratio:traceRatio(r,data.table,data.target)};
+}
+
 // Dense substitution or overlapping leading terms can exhaust the
 // request in Buchberger before any standard monomials become available.
 export function densePowerTrace(r:Ring,source:P[]){
-  if(source.length<r.names.length||source.length>80||source.some(p=>!p.size))return;
+  if(source.length>80)return;
+  source=source.filter(p=>p.size);
+  if(source.length<r.names.length)return;
   const heads=source.map(p=>r.leading(p).powers);
   if(heads.reduce((s,h)=>s*degree(h),1)<=96)return;
   const overlap=heads.some((h,i)=>heads.slice(0,i).some(t=>h.some((k,j)=>k&&t[j])));
   if(!overlap&&!source.some(p=>p.size>256))return;
-  if(coupled(r,source,true))return powerTrace(r,source);
+  if(!coupled(r,source,true))return;
+  const direct=powerTrace(r,source);
+  if(direct||source.length<=r.names.length)return direct;
+  for(const p of source)if(p.size===1){
+    const h=r.leading(p).powers,i=h.findIndex(Boolean);
+    if(i<0||h[i]!==degree(h)||h[i]<2)continue;
+    try{
+      const result=r.optional(250000,()=>{
+        const data=gradedTrace(r,source,i);
+        if(!data)return;
+        const {table,target,length}=data,reduced=radical(r,table);
+        const {terms,f,coords,moments}=primitive(r,{...table,trace:target},reduced.size);
+        verify(r,source,f,coords,terms);
+        return solution(r,source,length,reduced.basis,f,coords,layers(r,f,moments,length),table);
+      });
+      if(result)return result;
+    }catch(error){if(!(error instanceof Error)||error.constructor!==Error)throw error;}
+  }
 }
 
 export function traceQuotient(r:Ring,basis:P[],original=basis,afterLex=false):IdealSolution|undefined{
@@ -809,9 +1052,46 @@ export function traceQuotient(r:Ring,basis:P[],original=basis,afterLex=false):Id
   // Bound storage for standard monomials and the transposed operators.
   // The isolation bound applies to individual field certificates, not
   // to the dimension of the reduced algebra or its separating polynomial.
-  if(count>2048n||count*BigInt(r.names.length)>16384n)return;
+  if(count>2048n||count*BigInt(r.names.length)>16384n){
+    if(!afterLex&&basis.length>r.names.length&&coupled(r,original,true))try{
+      return r.optional(50000,()=>{
+        // Only one potentially varying coordinate makes a direct
+        // projection attractive. Otherwise several nonseparating axes
+        // can each require their own large lex basis. Try the compact
+        // quotient first, reserving fuel for a single-axis proof.
+        const varying=r.names.filter((_,i)=>!basis.some(p=>p.size===1&&r.leading(p).powers[i]&&
+          r.leading(p).powers.every((k,j)=>i===j||!k))).length;
+        if(varying>1)try{
+          const mixed=r.optional(100000,()=>mixedSolution(r,basis,original,Number(count)));
+          if(mixed)return mixed;
+        }catch(error){if(!(error instanceof Error)||error.constructor!==Error)throw error;}
+        const projected=projectionLengths(r,basis,Number(count));
+        if(!projected)return varying<=1?mixedSolution(r,basis,original,Number(count)):undefined;
+        const {axis,f,coords,radical,layers}=projected;
+        verify(r,original,f,coords,[{q:one,powers:[[axis,1]]}]);
+        const data=fromPartition(decompose(f).roots,layers);
+        return solution(r,basis,Number(count),radical,f,coords,data);
+      });
+    }catch{ /* A projection can fail even when a Cartesian block decomposition succeeds. */ }
+    return;
+  }
   if(!afterLex&&(count<=18n||!coupled(r,original,count>BigInt(mathLimits.extendedIsolatedDegreeLimit))))return;
   return traceSolution(r,basis,original,Number(count));
+}
+
+// The original trace annihilates every nilpotent. It therefore defines
+// a linear functional on any smaller quotient with the same support.
+// Applying its coordinate actions to this functional gives the moments
+// of the original scheme, even when every single axis merges points.
+function mixedSolution(r:Ring,basis:P[],original:P[],length:number){
+  if(!Number.isSafeInteger(length))return;
+  const compact=smallSupport(r,basis,echelon);
+  if(!compact)return;
+  const table=traceTable(r,compact.basis,compact.length),reduced=radical(r,table);
+  const trace=mixedTrace(r,basis,length,table.monomials);
+  const {terms,f,moments,coords}=primitive(r,{...table,trace},reduced.size);
+  verify(r,original,f,coords,terms);
+  return solution(r,basis,length,reduced.basis,f,coords,layers(r,f,moments,length),table);
 }
 
 function traceSolution(r:Ring,basis:P[],original:P[],length:number):IdealSolution&{nonReal:number}{
@@ -820,19 +1100,25 @@ function traceSolution(r:Ring,basis:P[],original:P[],length:number):IdealSolutio
   const {size}=reduced;
   const {terms,f,moments,coords}=primitive(r,table,size);
   verify(r,original,f,coords,terms);
+  return solution(r,basis,length,reduced.basis,f,coords,layers(r,f,moments,length),table);
+}
+
+function solution(r:Ring,basis:P[],length:number,radical:P[],f:Poly,coords:Poly[],
+    data:ReturnType<typeof layers>,table?:ReturnType<typeof traceTable>):IdealSolution&{nonReal:number}{
+  const size=f.length-1;
   const uni=r.fork(['t']);
   const text=(p:Poly)=>{
     const row:P=new Map();
     p.forEach((q,i)=>{if(q[0])uni.append(row,[i],q);});
     return uni.print(row).replaceAll('t','α');
   };
-  const data=layers(r,f,moments,length),{factors,roots}=data;
+  const {factors,roots}=data;
   const large=size>mathLimits.extendedIsolatedDegreeLimit?largeLifts(r,data,coords):undefined;
   const lift=large?undefined:isolatedCoordinates(factors,coords);
   const nonReal=factors.reduce((s,t)=>s+t.nonReal*t.multiplicity,0);
   return {status:'finite',basis:basis.map(p=>r.print(p)),degree:length,supportDegree:size,
-    radicalBasis:reduced.basis.map(p=>r.print(p)),nonReal,polynomial:text(f),coordinates:coords.map(text),
-    ...(nonReal&&{complex:{factors:fibres(r,table,size,coords,data),map:coords.map(p=>p.map(encode))}}),
+    radicalBasis:radical.map(p=>r.print(p)),nonReal,polynomial:text(f),coordinates:coords.map(text),
+    ...(nonReal&&{complex:{factors:table?fibres(r,table,size,coords,data):factors,map:coords.map(p=>p.map(encode))}}),
     roots:roots.map(({interval,multiplicity})=>{
       const [lo,hi]=interval;
       const t=midpoint(lo,hi);

@@ -4,7 +4,7 @@ import {indices,point,requireThat,zero,type Matrix,type Row} from './quartics-fi
 import type {Pencil} from './quartics-pencil.ts';
 
 const line=(a:Row,b:Row):V=>({kind:'line',points:[point(a),point(b)],extent:'line'});
-function onCurve({a,b,k}:Pencil,p:Row){
+export function onCurve({a,b,k}:Pencil,p:Row){
   requireThat(!p.every(zero)&&zero(k.pair(p,a,p))&&zero(k.pair(p,b,p)),'点不在基曲线上');
 }
 function rulingMember(p:Pencil,q:V){
@@ -139,7 +139,7 @@ function build(p:Pencil,g:number){
     requireThat(k.product([covector],transposePair(vertices[i],vertices[next]))[0].every(zero),'密切面未通过主弦回代');
     return k.call('HomogeneousPlane',[],covector);
   }
-  return {vertices,endpoint};
+  return {vertices,endpoint,member:()=>p.member([s,t])};
 }
 const cache=new WeakMap<Pencil,Map<number,ReturnType<typeof build>>>();
 export function principal(p:Pencil,i:number){
@@ -147,7 +147,7 @@ export function principal(p:Pencil,i:number){
   if(!cache.has(p))cache.set(p,new Map());
   const stored=cache.get(p)!;
   if(!stored.has(g))stored.set(g,build(p,g));
-  const {vertices,endpoint}=stored.get(g)!;
+  const {vertices,endpoint,member}=stored.get(g)!;
   const vertex=vertices[i%4];
-  return {vertex,chord:line(vertex,vertices[(i+1)%4]),endpoint:(n:number,plane:boolean)=>endpoint(i%4,n,plane)};
+  return {vertex,member,vertices,chord:line(vertex,vertices[(i+1)%4]),endpoint:(n:number,plane:boolean)=>endpoint(i%4,n,plane)};
 }

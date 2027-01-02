@@ -3,6 +3,7 @@ import {CoefficientField} from './equations.ts';
 import {normPower} from './form-factors-field.ts';
 import {residueField} from './form-factors-residue.ts';
 import {add,negate,one,zero,type Poly} from './roots.ts';
+import {rationalOrbits} from './selected-factor.ts';
 import {atom,RadicalField,rational} from './selected-field.ts';
 
 type Work={left:number};
@@ -93,16 +94,22 @@ function residues(q:Poly,field:ReturnType<typeof residueField>){
 
 // A root of an arbitrary reducible certificate modulo p might lie on
 // a different characteristic-zero component. Prove the defining
-// polynomial irreducible over Q first, at a separate witness prime.
-// This witness never contributes any line to the proof for the form.
-function irreduciblePrime(f:Poly,work:Work){
+// polynomial irreducible over Q first. A primitive element of a
+// biquadratic field has no irreducible prime image. In that case a
+// full-degree square-free image permits exact rational recombination,
+// which the verifier repeats when there is no single witness prime.
+function minimalModulus(f:Poly,work:Work){
+  let squareFree=false;
   for(const p of imagePrimes.slice(0,14)){
     const field=residueField(p,work);
     const row=residues(f,field);
     if(!row?.at(-1))continue;
     const factors=field.factors(row);
-    if(factors?.length===1&&factors[0].length===row.length)return p;
+    if(factors?.length===1&&factors[0].length===row.length)return {prime:p};
+    if(factors)squareFree=true;
   }
+  if(squareFree&&rationalOrbits(f,n=>spend(work,n),Math.min(work.left,200000))?.length===1)
+    return {prime:undefined};
 }
 
 // Specialize an order localized at the denominators in the input.
@@ -123,8 +130,9 @@ export function coefficientImages(e:Equation,work:Work){
       squares.push(q);
     }
   }else{
-    minimalPrime=irreduciblePrime(field.f,work);
-    if(!minimalPrime)return;
+    const minimal=minimalModulus(field.f,work);
+    if(!minimal)return;
+    minimalPrime=minimal.prime;
   }
   return (p:number)=>{
     if(!imagePrimes.includes(p))return;

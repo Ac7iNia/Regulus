@@ -53,6 +53,7 @@ export interface PointInteractionOptions {
   controls: { enabled: boolean };
   points(): readonly DisplayPoint[];
   mode(id: string): DragMode;
+  preserveSelectionOnDrag?(id:string):boolean;
   select(id: string): void;
   toggle(id: string): void;
   begin(id: string,point:DisplayPoint): void;
@@ -79,7 +80,7 @@ export function attachPointInteraction(options: PointInteractionOptions): () => 
   const raycaster = new Raycaster();
   const projected = new Vector3();
   const ndc = new Vector2();
-  let active: { alternatives?:string[];point:DisplayPoint; pointer: number; id: string; motion:ReturnType<typeof dragMotion>; start: Vector3; mode: DragMode; draggable: boolean; dragging: boolean; moved: boolean; controlsEnabled: boolean; plane: Plane | null; anchor: Vector3 | null;constraint?:DisplayPoint['constraint'] } | null = null;
+  let active: { preserve:boolean;alternatives?:string[];point:DisplayPoint; pointer: number; id: string; motion:ReturnType<typeof dragMotion>; start: Vector3; mode: DragMode; draggable: boolean; dragging: boolean; moved: boolean; controlsEnabled: boolean; plane: Plane | null; anchor: Vector3 | null;constraint?:DisplayPoint['constraint'] } | null = null;
   let frame: number | null = null;
   let pending: DisplayVector3 | null = null;
   let projection:{project:(ray:Ray,pixels:number)=>DisplayVector3|undefined;dx:number;dy:number;x:number;y:number;lastX:number;lastY:number}|undefined;
@@ -157,10 +158,10 @@ export function attachPointInteraction(options: PointInteractionOptions): () => 
       :constraint?.kind==='line'?lineDragPlane(constraint.basis,direction):constraintPlane(start,mode,direction);
     const initialRay = ray(event.clientX, event.clientY);
     const anchor = plane && Math.abs(initialRay.direction.dot(plane.normal)) > 1e-6 ? initialRay.intersectPlane(plane, new Vector3()) : null;
-    active = { alternatives,point,pointer: event.pointerId, id: point.id, motion:dragMotion(event), start, mode, draggable: point.draggable === true, dragging: false, moved: false, controlsEnabled: controls.enabled, plane, anchor,constraint };
+    active = { preserve:!!point.draggable&&!!options.preserveSelectionOnDrag?.(point.id),alternatives,point,pointer: event.pointerId, id: point.id, motion:dragMotion(event), start, mode, draggable: point.draggable === true, dragging: false, moved: false, controlsEnabled: controls.enabled, plane, anchor,constraint };
     controls.enabled = false;
     canvas.setPointerCapture(event.pointerId);
-    if(!alternatives)options.select(point.id);
+    if(!alternatives&&!active.preserve)options.select(point.id);
   }
   function move(event: PointerEvent) {
     if (!active || active.pointer !== event.pointerId) return;
@@ -178,7 +179,7 @@ export function attachPointInteraction(options: PointInteractionOptions): () => 
     if (!active.draggable || !active.moved && !active.dragging) return;
     if(projection){
       if(!active.dragging){
-        if(active.alternatives)options.select(active.id);
+        if(active.alternatives&&!active.preserve)options.select(active.id);
         options.begin(active.id,active.point);active.dragging=true;
       }
       projection.x=x;projection.y=y;
@@ -191,7 +192,7 @@ export function attachPointInteraction(options: PointInteractionOptions): () => 
     const hit = currentRay.intersectPlane(active.plane, new Vector3());
     if (!hit) return;
     if (!active.dragging) {
-      if(active.alternatives)options.select(active.id);
+      if(active.alternatives&&!active.preserve)options.select(active.id);
       // A hidden carrier can be absent from this camera's snapshot. Its
       // fallback seed must wait for the worker before displaying a preview.
       options.begin(active.id,active.point.attached?{...active.point,surfaceId:undefined,curveId:undefined}:active.point);active.dragging=true;
@@ -215,7 +216,10 @@ export function attachPointInteraction(options: PointInteractionOptions): () => 
     if (canvas.hasPointerCapture(previous.pointer)) canvas.releasePointerCapture(previous.pointer);
     if (previous.dragging) options.end(cancel);
     else if(!cancel&&!previous.moved&&previous.alternatives&&event)options.choosePoints?.(event as PointerEvent,previous.alternatives);
-    else if (!cancel && previous.draggable && !previous.moved&&!previous.point.attached&&!previous.point.constraint) options.toggle(previous.id);
+    else if (!cancel && previous.draggable && !previous.moved){
+      if(previous.preserve)options.select(previous.id);
+      if(!previous.point.attached&&!previous.point.constraint)options.toggle(previous.id);
+    }
   }
   function up(event: PointerEvent) {
     if (active?.pointer !== event.pointerId)return;

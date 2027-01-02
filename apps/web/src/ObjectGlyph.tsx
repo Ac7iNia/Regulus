@@ -3,6 +3,7 @@ import type {DegreeType,ObjectType} from './objectTypes';
 
 type BaseType=Exclude<ObjectType,DegreeType>;
 const generalComplex='M2 19 10 3M6 21 18 3M14 21 22 5M2 9 21 15M3 5 22 11';
+const system='M2 5C2 1 16 1 16 5S2 9 2 5Q8 12 2 19C2 22 10 23 14 21M16 5Q12 10 14 15M2 19Q7 15 13 17';
 const paths:Record<BaseType,string>={
   metric:'M2 12a10 6 -26 1 0 20 -1a10 6 -26 1 0 -20 1M4 17 20 7M9 5l6 14',
   tensor:'M4 7h12v13H4zM4 7l4-4h12v13l-4 4M16 7l4-4M10 7v13M4 13h12',
@@ -32,6 +33,10 @@ const paths:Record<BaseType,string>={
   liePoint:'M12 3a9 9 0 1 1-9 9M12 3a9 9 0 0 0-9 9M10 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0',
   liePlane:'M2 17 8 9 22 12 16 20ZM12 14V2m-3 3 3-3 3 3',
   lieInfinity:'M2 12C2 5 8 5 12 12S22 19 22 12 16 5 12 12 2 19 2 12Z',
+  quadricSystem:system+'M16 21l2-6 2 6 2-6',
+  quadricPencil:system+'M17 17l3-2v7',
+  quadricNet:system+'M17 17c0-3 5-3 5 0l-5 5h5',
+  quadricWeb:system+'M17 15h5l-3 3q4 0 3 3-1 2-5 0',
   sphereFamily:'M12 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0a5 5 0 1 0 10 0 5 5 0 1 0-10 0M12 4a8 8 0 1 1 0 16 8 8 0 1 1 0-16',
   spherePencil:'M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18M12 9a6 6 0 1 1 0 12 6 6 0 1 1 0-12M3 21h18',
   sphereSeries:'M4 12h16M2 12a6 6 0 1 1 12 0 6 6 0 1 1-12 0M10 12a6 6 0 1 1 12 0 6 6 0 1 1-12 0',

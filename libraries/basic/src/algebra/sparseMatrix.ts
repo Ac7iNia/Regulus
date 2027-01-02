@@ -1,6 +1,7 @@
 import {mathLimits,matrixCellCount} from '@projective3d/contracts';
 import {binary,isZero,one,scalar,scalarValue,zero,type Scalar} from './scalar.ts';
-import {cost,readMatrix} from './matrices.ts';
+import {readMatrix,type Arithmetic} from './matrices.ts';
+import {sparseArithmetic} from './sparseArithmetic.ts';
 import type {AlgebraValue as Value} from './types.ts';
 
 type Entry=[number,number,Scalar];
@@ -18,7 +19,7 @@ function shape(m:number,n:number,items:readonly (readonly [number,number,unknown
 export function sparseValue(m:number,n:number,entries:Entry[]):Value{
   shape(m,n,entries);
   let left=mathLimits.requestBytes;
-  const items:Sheet['items']=entries.filter(t=>!isZero(t[2])).sort(([i,j],[r,c])=>i-r||j-c).map(([i,j,z])=>{
+  const items:Sheet['items']=entries.filter(t=>!isZero(t[2])).sort((a,b)=>a[0]-b[0]||a[1]-b[1]).map(([i,j,z])=>{
     const v=scalarValue(z);
     if((left-=v.display.length+20)<0)throw new Error('稀疏矩阵结果超出编码预算');
     return [i,j,v];
@@ -38,32 +39,114 @@ export function sparseLiteral(args:string[],split:(raw:string)=>{args:string[];e
     return [Number(t[0])-1,Number(t[1])-1,cell(t[2])];
   }));
 }
-function read(v:Value){
+function readRows<T>(v:Value,create:()=>T,put:(row:T,j:number,x:Scalar)=>void){
   if(v.kind!=='matrix')throw new Error('需要同一数域上的矩阵');
   if(!v.sparse){
     const a=readMatrix(v);
-    return {m:a.length,n:a[0].length,rows:a.map(row=>new Map(row.flatMap((x,j)=>isZero(x)?[]:[[j,x] as const])))};
+    const rows=a.map(row=>{
+      const out=create();
+      row.forEach((x,j)=>{if(!isZero(x))put(out,j,x);});
+      return out;
+    });
+    return {m:a.length,n:a[0].length,rows};
   }
   const {rows:m,columns:n,items}=v.sparse as Sheet;
   shape(m,n,items);
-  const rows=range(m).map(()=>new Map<number,Scalar>());
+  const rows=Array.from({length:m},create);
   for(const [i,j,z] of items){
     const value=scalar(z);
-    if(!isZero(value))rows[i].set(j,value);
+    if(!isZero(value))put(rows[i],j,value);
   }
   return {m,n,rows};
 }
+const read=(v:Value)=>readRows(v,()=>new Map<number,Scalar>(),(r,j,x)=>r.set(j,x));
+// Factors are only traversed, never updated. Keep the same insertion order.
+const factors=(v:Value)=>readRows(v,():[number,Scalar][]=>[],(r,j,x)=>r.push([j,x]));
 const encode=(rows:Row[],n:number)=>sparseValue(rows.length,n,rows.flatMap((r,i)=>Array.from(r,([j,z]):Entry=>[i,j,z])));
+
+// Independent, fully populated 1x1 and 2x2 diagonal blocks in row order.
+// Validate all cells before spending any arithmetic budget, as read() does.
+export function diagonalBlocks(a:Value,determinant:boolean,op:Arithmetic):Value|undefined{
+  if(a.kind!=='matrix'||!a.sparse)return;
+  const {rows:m,columns:n,items}=a.sparse as Sheet;
+  if(m!==n||!Number.isInteger(n)||n<1||n>mathLimits.matrixSparseAxisLimit||
+     !Array.isArray(items)||items.length<n||items.length>2*n)return;
+  let k=0;
+  for(let i=0;i<n;i++){
+    if(items[k]?.[0]!==i||items[k][1]!==i)return;
+    k++;
+    if(items[k]?.[0]!==i)continue;
+    if(items[k][1]!==i+1||items[k+1]?.[0]!==i+1||items[k+1][1]!==i||
+       items[k+2]?.[0]!==i+1||items[k+2][1]!==i+1)return;
+    k+=3;
+    i++;
+  }
+  if(k!==items.length)return;
+  shape(m,n,items);
+  const cells=items.map(item=>scalar(item[2]));
+  if(cells.some(isZero))return;
+  let rank=0,det=one;
+  function pivot(i:number,lead:Scalar){
+    // After a singular block, each later pivot swaps with an empty row.
+    if(determinant)det=op('*',det,i===rank?lead:op('-',zero,lead));
+    rank++;
+  }
+  for(let j=0;j<cells.length;){
+    const i=items[j][0],x=cells[j++];
+    pivot(i,x);
+    if(items[j]?.[0]!==i)continue;
+    const y=cells[j++],u=cells[j++],v=cells[j++];
+    const scaled=x[0][0]===x[0][1]&&!x[1][0]?y:op('/',y,x);
+    const next=op('-',v,op('*',u,scaled));
+    if(!isZero(next))pivot(i+1,next);
+  }
+  return determinant?scalarValue(rank===n?det:zero):{kind:'integer',display:String(rank)};
+}
+
+// Reuse one bounded accumulator across rows. A touched column keeps the
+// zero sentinel on cancellation so re-entry changes fill but cannot emit twice.
+export function sparseProduct(a:Value,b:Value,work:number):Value{
+  const {m,n,rows}=factors(a),rhs=factors(b);
+  if(rhs.m!==n)throw new Error('矩阵乘法内维不同');
+  let fill=rows.reduce((s,r)=>s+r.length,0);
+  // The product has already passed the ordinary scalar bound. Charge every
+  // addition, including zero + product, before reusing that checked value.
+  const op=sparseArithmetic(work,(token,u,v)=>token==='+'&&u===zero?v:binary(token,u,v));
+  const sums=new Array<Scalar|undefined>(rhs.n),touched:number[]=[],result:Entry[]=[];
+  for(let i=0;i<m;i++){
+    for(const left of rows[i])for(const right of rhs.rows[left[0]]){
+      const j=right[0],prior=sums[j],next=op('+',prior??zero,op('*',left[1],right[1]));
+      if(!prior)touched.push(j);
+      if(isZero(next)){
+        if(prior&&prior!==zero)fill--;
+        sums[j]=zero;
+      }else{
+        if((!prior||prior===zero)&&++fill>2*count)throw new Error('稀疏矩阵消元填充超限');
+        sums[j]=next;
+      }
+    }
+    for(const j of touched){
+      const x=sums[j]!;
+      if(x!==zero)result.push([i,j,x]);
+      sums[j]=undefined;
+    }
+    touched.length=0;
+  }
+  return sparseValue(m,rhs.n,result);
+}
 
 // Pivot only in A. An augmented right block carries all RHS columns through
 // the same row operations. Track fill separately from arithmetic work.
 export function sparseOperation(id:string,a:Value,b?:Value):Value{
+  if(id==='Multiply'&&b)return sparseProduct(a,b,mathLimits.matrixExtendedWorkLimit);
+  const op=sparseArithmetic(mathLimits.matrixExtendedWorkLimit,binary);
+  const determinant=id==='Det'||id==='Determinant';
+  if(!b&&(determinant||id==='Rank')){
+    const result=diagonalBlocks(a,determinant,op);
+    if(result)return result;
+  }
   const {m,n,rows}=read(a),rhs=b&&read(b);
-  let work:number=mathLimits.matrixExtendedWorkLimit,fill=rows.reduce((s,r)=>s+r.size,0);
-  const op=(token:'+'|'-'|'*'|'/',u:Scalar,v:Scalar)=>{
-    if((work-=Math.max(cost(u),cost(v)))<0)throw new Error('稀疏矩阵计算预算耗尽');
-    return binary(token,u,v);
-  };
+  let fill=rows.reduce((s,r)=>s+r.size,0);
   let supports:Set<Row>[]|undefined;
   function put(row:Row,j:number,x:Scalar){
     if(isZero(x)){if(row.delete(j)){fill--;supports?.[j]?.delete(row);}return;}
@@ -78,15 +161,7 @@ export function sparseOperation(id:string,a:Value,b?:Value):Value{
     rhs.rows.forEach((r,i)=>r.forEach((x,j)=>put(rows[i],j,op('+',rows[i].get(j)??zero,x))));
     return encode(rows,n);
   }
-  if(id==='Multiply'&&rhs){
-    if(rhs.m!==n)throw new Error('矩阵乘法内维不同');
-    return encode(rows.map(r=>{
-      const out:Row=new Map();
-      for(const [k,u] of r)for(const [j,v] of rhs.rows[k])put(out,j,op('+',out.get(j)??zero,op('*',u,v)));
-      return out;
-    }),rhs.n);
-  }
-  const invert=id==='Inverse',determinant=id==='Det'||id==='Determinant',solve=id==='Solve';
+  const invert=id==='Inverse',solve=id==='Solve';
   if((invert||determinant)&&m!==n)throw new Error('需要方阵');
   if(solve&&rhs?.m!==m)throw new Error('方程组行数不一致');
   const original=id==='Image'?rows.map(r=>new Map(r)):undefined;
@@ -146,7 +221,9 @@ export function sparseOperation(id:string,a:Value,b?:Value):Value{
   };
   if(id==='Kernel')return nullspace();
   if(!solve&&!invert)throw new Error('不支持的稀疏矩阵运算');
-  const particular=sparseValue(n,invert?n:rhs!.n,pivots.flatMap((p,i)=>Array.from(rows[i]).flatMap(([j,x]):Entry[]=>j<n?[]:[[p,j-n,x]])));
+  const entries:Entry[]=[];
+  for(let i=0;i<rank;i++)for(const [j,x] of rows[i])if(j>=n)entries.push([pivots[i],j-n,x]);
+  const particular=sparseValue(n,invert?n:rhs!.n,entries);
   if(rank===n)return particular;
   const basis=nullspace();
   return {kind:'linearSolution',status:'affine',particular,nullspace:basis,display:'特解 '+particular.display+', 各列可加 '+basis.display};

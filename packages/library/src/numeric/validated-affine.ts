@@ -19,7 +19,7 @@ type Options=Pick<OdeOptions,'mode'|'budget'|'initialRadii'|'maxSteps'>;
 /** A separate endpoint and point-sampling solver for stiff constant
  * systems y'=Ay+bt+c. No callbacks, numerical linearizations or invented
  * chart continuation. The two extra states avoid ever inverting A. */
-export function solveAffine(problem:OdeProblem,options:Options={}){
+export function solveAffine(problem:OdeProblem,options:Options={},chargeParent?:()=>void){
   const {program,initial}=problem,n=initial.length;
   const mode=options.mode??'f64',budget=options.budget;
   if(!program||!n||n>10||program.inputs>n+1||program.results.length!==n||
@@ -40,6 +40,7 @@ export function solveAffine(problem:OdeProblem,options:Options={}){
   }
   let steps=0;
   function charge(){
+    chargeParent?.();
     if(++steps>(options.maxSteps??4096)||budget&&(!(budget.remaining>=1)||
       budget.deadlineMs!==undefined&&performance.now()>budget.deadlineMs))throw new RangeError('仿射指数积分超出预算');
     if(budget)--budget.remaining;

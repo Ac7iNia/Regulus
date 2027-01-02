@@ -11,13 +11,15 @@ import {newDrawingStyles,withSizeDefaults} from './styles.ts';
 import {checkRegionRefs,readRegionClips} from './regionClips.ts';
 import {readPlaneLabels,checkPlaneLabelRefs} from './planeLabels.ts';
 import {readDock,readDesktop,type DockNode,type Desktop} from './dockLayout.ts';
-type Bounds={left:number;top:number;width:number;height:number};
+import {readInfinityBasis,type InfinityView} from './infinityView.ts';
+export type Bounds={left:number;top:number;width:number;height:number};
 type PlaneSettings={localFrame?:PlaneLocalFrame;typography?:PlaneTypography;camera:{x:number;y:number;span:number;angle?:number;flipped?:boolean};grid:boolean;labels:boolean};
 type ChartView={rect?:Bounds;closed?:boolean;projection?:'perspective'|'orthographic';axes?:boolean;grid?:boolean;labels?:boolean};
 type SavedViews={
   arrangement:'windows'|'tabs'|'tile';active:string;main?:Bounds;
   dependencies?:boolean;
   projectiveBall?:boolean;
+  infinityView?:InfinityView;
   sphereSpace?:ChartView&SphereSettings&{camera?:CameraState;faces?:boolean;hiddenLines?:boolean};
   dockTree?:DockNode;desktop?:Desktop;lineSpace?:ChartView&{mode?:'board'|'complex'|'section';base?:string;slot?:number;current?:string;generalModel?:'standard'|'symmetric';specialModel?:'fiber'|'section'|'projection';
     layout?:Record<string,{x:number;y:number;w:number;h:number}>;hidden?:string[]};algebra?:boolean;algebraActive?:boolean;
@@ -122,7 +124,7 @@ function chartParameters(kind:string,p:Record<string,unknown>):Partial<Construct
     ...periodicLattice&&{periodicLattice:periodicLattice as [string,string,string,string]},
     ...tensorRank&&{tensorRank:tensorRank as [number,number]},...tensorKind&&{tensorKind}};
 }
-const kinds=['metric','tensor','movingFrame','kleinQuadric','lineFamily','lieSphere','sphereFamily','list','matrix','projectiveMap','isoconjugation','vector','point','line','segment','plane','sphere','quadric','circle','curve','surface','triangle','polygon','tetrahedron','pentahedron','pointSet','scalar'];
+const kinds=['quadricSystem','metric','tensor','movingFrame','kleinQuadric','lineFamily','lieSphere','sphereFamily','list','matrix','projectiveMap','isoconjugation','vector','point','line','segment','plane','sphere','quadric','circle','curve','surface','triangle','polygon','tetrahedron','pentahedron','pointSet','scalar'];
 // Detached operators use their exact specialized representations, never
 // the editable matrix shape. Biforms carry a row count and up to 17x17 entries.
 const fixedLengths={FixedProjectiveMap:21,FixedCorrelation:17,FixedPlanarPolarity:20,FixedKleinMap:36,
@@ -213,7 +215,10 @@ export function decodeDrawing(source:string):DrawingFile{
       p.scalars||p.expressions||shape))throw new Error('固定插值四次曲面需要精确标架和 31 个系数');
     const fixedLimit=tool.package==='projective3d.basic'&&Object.hasOwn(fixedLengths,tool.name)?
       fixedLengths[tool.name as keyof typeof fixedLengths]:undefined;
-    const maxLiteral=fixedLimit??(interpolated?47:shape?shape[0]*shape[1]+1:symmetric?38:d.kind==='lineFamily'?36:pair?32:lineImage?28:quartic?22:planeImage||septic?20:16);
+    const system=tool.package==='projective3d.basic'&&tool.name==='FixedQuadricSystem';
+    if(system&&(d.kind!=='quadricSystem'||d.inputs.length||!Array.isArray(p.literal)||p.literal.length<20||
+      p.literal.length%10!==0||shape||p.scalars||p.expressions))throw new Error('独立二次曲面系须保存有序的完整二次型');
+    const maxLiteral=fixedLimit??(system?100:interpolated?47:shape?shape[0]*shape[1]+1:symmetric?38:d.kind==='lineFamily'?36:pair?32:lineImage?28:quartic?22:planeImage||septic?20:16);
     if(p.literal!==undefined&&(!Array.isArray(p.literal)||p.literal.length>maxLiteral||!p.literal.length||!p.literal.every(scalar)))
       throw new Error('独立对象的精确数据无效');
     if(fixedLimit){
@@ -421,6 +426,27 @@ function planeSettings(value:unknown):PlaneSettings|undefined{
   if(raw.localFrame!==undefined&&!localFrame||raw.typography!==undefined&&!typography)throw new Error('平面坐标系或标签样式无效');
   return {grid,labels,...localFrame&&{localFrame},...typography&&{typography},camera:{x:camera.x,y:camera.y,span:camera.span,...angle!==undefined&&{angle},...flipped!==undefined&&{flipped}}};
 }
+function readInfinityView(raw:unknown):InfinityView{
+  const fail=()=>new Error('无穷远平面视图设置无效');
+  if(!object(raw))throw fail();
+  const {chart,camera,hidden,layers,labels}=raw;
+  if(chart!=='XY'&&chart!=='YZ'&&chart!=='ZX'||!object(camera)||!object(layers)||!object(labels)||
+    !Array.isArray(hidden)||!hidden.every(text))throw fail();
+  const {x,y,span}=camera;
+  if(typeof x!=='number'||typeof y!=='number'||typeof span!=='number'||![x,y,span].every(Number.isFinite)||
+    Math.abs(x)>sheetLimits.coordinate||Math.abs(y)>sheetLimits.coordinate||span<sheetLimits.min||span>sheetLimits.max)throw fail();
+  const rect=bounds(raw.rect);
+  return {chart,camera:{x,y,span},hidden:[...new Set(hidden)],
+    ...raw.basis!==undefined&&{basis:readInfinityBasis(raw.basis)},...rect&&{rect},
+    layers:Object.fromEntries(Object.entries(layers).map(([key,v])=>{
+      if(!text(key)||typeof v!=='boolean')throw fail();
+      return [key,v];
+    })),
+    labels:Object.fromEntries(Object.entries(labels).map(([key,v]):[string,[number,number]]=>{
+      if(!text(key)||!Array.isArray(v)||v.length!==2||!Number.isFinite(v[0])||!Number.isFinite(v[1]))throw fail();
+      return [key,[v[0],v[1]]];
+    }))};
+}
 function chartView(value:Record<string,unknown>){
   const v:ChartView={rect:bounds(value.rect)};
   if(value.closed===true)v.closed=true;
@@ -517,6 +543,7 @@ function readWorkspace(raw:unknown,definitions:readonly ConstructionDefinition[]
   const workspace:SavedViews={arrangement,active:live.has(active)?active:'view',main:bounds(raw.main),cameras,planes,
     ...(raw.dependencies&&{dependencies:true}),
     ...(raw.projectiveBall&&{projectiveBall:true}),
+    ...(raw.infinityView!==undefined&&{infinityView:readInfinityView(raw.infinityView)}),
     ...(raw.sphereSpace&&{sphereSpace:sphereView(raw.sphereSpace,definitions)}),
     ...(raw.lineSpace&&{lineSpace:lineView(raw.lineSpace,definitions)})};
   if(raw.mainGuideHidden!==undefined){

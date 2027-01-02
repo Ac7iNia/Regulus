@@ -7,10 +7,9 @@ import type {Pair} from './quadratic-values.ts';
 
 type Field=CoefficientField|RadicalField;
 
-// Match the explicit polynomial-square case of Generator::represented_sqrt.
-// A leading square alone is insufficient. Verify the entire square and
-// choose the positive value in the isolated real embedding.
-function representedRoot(field:CoefficientField,d:Poly){
+// Recover a proposed square root from the upper half of the
+// coefficients. Callers must check the entire square and selected sign.
+export function polynomialSquareCandidate(d:Poly){
   if(d.length%2!==1||d.at(-1)![0]<=0n)return;
   const n=(d.length-1)/2,top=positiveRoot(fraction(...d[2*n]));
   if(!top)return;
@@ -22,7 +21,12 @@ function representedRoot(field:CoefficientField,d:Poly){
     p[k]=divide(value,times([2n,1n],top));
     if(p[k].some(x=>x.toString(2).length>8192))return;
   }
-  if(field.zero(add(field.mul(p,p),d.map(negate))))return field.sign(p)<0n?p.map(negate):p;
+  return p;
+}
+
+function representedRoot(field:CoefficientField,d:Poly){
+  const p=polynomialSquareCandidate(d);
+  if(p&&field.zero(add(field.mul(p,p),d.map(negate))))return field.sign(p)<0n?p.map(negate):p;
 }
 
 // If f and every required residue are polynomials in α^k, this is a

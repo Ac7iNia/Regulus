@@ -7,6 +7,8 @@ import {TRIANGLE_IMPORT} from '@projective3d/basic/triangle';
 import {centerPicker,specialPicker} from './toolShelf';
 import {descriptor,buildDefinition,buildBranches,hasLibrary} from './toolkit';
 import type {viewTool} from './viewTool';
+import {CurveFeatures} from './CurveFeatures';
+import {featureCount,buildFeatures} from './curveTools';
 import {CubicChoices} from './CubicChoices';
 import {MatrixEditor} from './MatrixEditor';
 import {Formula,MathText} from './Formula';
@@ -107,6 +109,13 @@ export function ViewToolParameters({tool,state,frame,tetraEnabled,perform,select
   const group=descriptor(entry)?.group??meta?.group;
   const kind=entry==='SpherePoint'?'point':entry==='AutoIntersect'?'intersection':group==='tetraTransform'?'polyhedron':group??'point';
   const header=<ToolHeader tool={entry} kind={kind} title={title} close={()=>choose(null)} closeLabel="取消作图">{headerAction}</ToolHeader>;
+  const count=featureCount(parameterTool);
+  if(count&&meta)return <CurveFeatures key={parameterTool} header={header} count={count} command={meta.command}
+    submit={(indices,cones,frame,points)=>perform(m=>{
+      const defs=buildFeatures(parameterTool,draft.inputs,indices,[...m.document.definitions,...draft.points],cones,frame,points);
+      m.change(doc=>doc.add(slot.output([...draft.points,...defs])));
+      tool.complete();select((defs.find(d=>d.kind==='tetrahedron')??defs[0]).id);setCollapsed(false);
+    })}/>;
   if(meta?.branches){
     const tetra=meta.group==='tetraTransform';
     const existing=[...state.definitions,...draft.points];

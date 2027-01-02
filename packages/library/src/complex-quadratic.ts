@@ -3,13 +3,19 @@ import {oversizedCoefficient,type Ring} from './ideal.ts';
 import type {Polynomial as P} from './polynomial.ts';
 import {add,compare,decompose,divRem,encode,isolatedCoordinates,
   negate,one,scale,selectedSign,valueAt,zero,type Poly} from './roots.ts';
-import {pairProductProjection,pairSumProjection} from './selected-join.ts';
+import {pairProductProjection,pairProductTraces,pairSumProjection} from './selected-join.ts';
 import {residueProduct} from './selected-quotient.ts';
 import {enclose,powerBounds} from './selected-field.ts';
 import {reducedSupportMap} from './trace-quotient.ts';
-import {symmetricProjection} from './complex-symmetry.ts';
+import {symmetricProjection,translate} from './complex-symmetry.ts';
 
-export type PairLift={mode:'tower'|'extended';ring:Ring;order?:'slots'|'projection'};
+export type PairLift={
+  mode:'tower'|'extended';ring:Ring;order?:'slots'|'projection';
+  // Only the owner of the full source can replace an expensive
+  // projection of an individual block by a whole-system lift.
+  liftSource?:()=>boolean;
+};
+export class DeferredPairProjection extends Error {}
 const ordinaryTower=48; // crates/math-kernel/src/tower.rs
 export const pairLimit=(options:PairLift)=>options.mode==='extended'?mathLimits.extendedMixedTowerDegreeLimit:ordinaryTower;
 
@@ -31,6 +37,20 @@ function orderedPairs(p:Poly,sum:Poly,pairs:ReturnType<typeof decompose>['roots'
 // field generators and does not require distinct real parts of the roots.
 type Lifted={coordinates:ExactComplexInput[];parameter:ExactComplexInput;weight:number;multiplicity:number;block?:true};
 type OrbitLift=()=>Lifted[]|undefined;
+// The quotient solver tries s, v, then s+v. After both axes collide,
+// (x+1)(y+1)-1 is that very same separator. Undo the translation in
+// both the polynomial and the map before isolating or numbering roots.
+function alternateProjection(r:Ring,f:Poly){
+  const product=pairProductTraces(f);
+  if(product!==null)return product;
+  const shifted=translate(r,f,negate(one));
+  const joint=shifted&&pairProductTraces(shifted);
+  if(!joint)return;
+  const p=translate(r,joint.f,one),t=translate(r,joint.coords[1],one);
+  if(!p||!t)return;
+  const sum=add(t,[[-2n,1n]]),v=add([zero,one],sum.map(negate));
+  if(!sum.some(oversizedCoefficient)&&!v.some(oversizedCoefficient))return {f:p,coords:[v,sum]};
+}
 export function quadraticPairs(f:Poly,layer:Section['factors'][number],map:Poly[],options:PairLift,source=f,split?:OrbitLift,radial?:OrbitLift){
   return projectPairs(f,layer,map,options,source,split,radial);
 }
@@ -57,17 +77,30 @@ function projectPairs(f:Poly,layer:Section['factors'][number],map:Poly[],options
     }
     if(options.mode==='extended'){
       r.spend(6*count*count+d*count);
+      let collision=false;
       try{
         const product=source&&(pairProductProjection(f)??(source!==f?pairProductProjection(f,source):undefined));
         const projection=product??pairSumProjection(f);
         if(projection)return projection;
+        collision=projection===null;
       }catch(error){
         if(!(error instanceof Error)||error.constructor!==Error)throw error;
       }
       // If the pair sums collide, small rational orbits avoid the
       // two-variable separation. Each orbit proves its own cardinality.
-      const parts=split?.();
+      // Keep all older product, sum and factor slots ahead of a radial
+      // lift. After those projections collide the bivariate quotient
+      // grows to at least 45 unordered pairs for the even 12th powers
+      // (possibly with the two rational real directions stripped).
+      const parts=split?.()??(count>=45?radial?.():undefined);
       if(parts)return {parts};
+      if(count>=45&&options.liftSource?.())throw new DeferredPairProjection('分块投影需与原式纤维统一核验');
+      if(collision)try{
+        const projection=alternateProjection(r,f);
+        if(projection)return projection;
+      }catch(error){
+        if(!(error instanceof Error)||error.constructor!==Error)throw error;
+      }
     }
     const v=r.variable(0),s=r.variable(1);
     let a:P=new Map(),b:P=new Map();

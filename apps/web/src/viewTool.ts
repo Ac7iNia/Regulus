@@ -15,6 +15,7 @@ import {acceptsInput,personalPrompt,pickPersonal,type PersonalChoice,type ToolDr
 import {matchingTool} from './personalDispatch.ts';
 import {acceptsRole,constructionMethods,methodAccepts,methodTarget} from './constructionMethods.ts';
 import {repeatOptions,type ToolMode} from './toolRepeat.ts';
+import {curveSourceAllowed,curveMatch,curveDescriptor,buildOctad} from './curveTools.ts';
 import {toolCandidates,hasLibrary,descriptor,buildDefinition} from './toolkit.ts';
 import {allowConstructionHit,attachmentParameters,attachmentTarget,bypassSnap,canStepBack,constructionInput,hasConicCarrier,snapKind,takesPoint} from './workspaceConstruction.ts';
 import {captions,intersectionMode} from './snapIndex.ts';
@@ -52,7 +53,7 @@ function toolPrompt(d:ToolDraft,planar=false){
   if(d.anchor){return '移动鼠标调整高度, 再单击确定点的位置';}
   if(d.personal){return personalPrompt(d.personal,d.inputs.length,d.inputs,planar);}
   if(d.tool==='Midpoint')return '中点与中心 | '+(d.inputs.length?'请选择第二点':
-    planar?'选择两点, 圆或圆锥曲线':'选择两点, 圆, 球, 圆锥曲线, 二次曲面或有限定向球');
+    planar?'选择两点, 圆或圆锥曲线':'选择两点, 圆, 球, 圆锥曲线, 二次曲面, 有限定向球, 椭圆四次曲线或二次曲面束');
   if(planar){
     if(d.tool==='Point')return '点击载体附着, 或单击空白处在当前平面上创建点';
     if(d.tool==='CircleCenterPointPlane')return d.inputs.length?'圆 | 请选择圆上的一点':'圆 | 请先选圆心';
@@ -113,8 +114,21 @@ function toolPrompt(d:ToolDraft,planar=false){
   if(d.tool==='PedalSphereTangentOctic')return '垂足球与给定球相切的八次曲面 | 选择一个球';
   if(d.tool==='SteinerQuartic')return 'Steiner 四次曲面 | 选择不在任何面上的三重点 P';
   if(d.tool==='ReflectionSphereQuintic')return '四面反射共球五次曲面 | 选择与四个反射点共球的有限点 Q';
+  if(d.tool==='QuadricPencil')return d.inputs.length?'二次曲面束 | 请选择另一个二次曲面或球':'二次曲面束 | 请选择椭圆四次曲线, 二次曲面或球';
+  if(d.tool==='QuadricNet')return !d.inputs.length?'二次曲面网 | 选择七点, 三个二次曲面, 或在曲线或束上追加一个二次曲面':
+    d.inputs[0].kind==='point'?'二次曲面网 | 请选择第 '+(d.inputs.length+1)+' 个点':'二次曲面网 | 请选择二次曲面';
+  if(d.tool==='CayleyOctad'){
+    if(!d.inputs.length)return 'Cayley 八点组 | 选择七点, 二次曲面网, 或选择曲线或束后再选一点或二次曲面';
+    if(d.inputs.every(x=>x.kind==='point'))return 'Cayley 八点组 | 请选择第 '+(d.inputs.length+1)+' 个点'+(d.inputs.length===1?'或基曲线':'');
+    if(d.inputs[0].kind==='quadric')return 'Cayley 八点组 | 请选择椭圆四次曲线或二次曲面束';
+    return 'Cayley 八点组 | 请选择曲线上点或二次曲面';
+  }
+  if(meta?.group==='ellipticQuartic'&&d.tool!=='EllipticQuartic'||meta?.group==='spaceCurve'&&d.tool!=='Asymptote'){
+    const picked=d.inputs.some(x=>['curve','quadricSystem','circle'].includes(x.kind));
+    return meta.label+' | '+(picked?(d.tool==='Secant'?'请选择外点':'请选择曲线上点'):'请选择曲线或二次曲面束');
+  }
   if(d.tool==='EllipticQuartic'){
-    if(!d.inputs.length)return '椭圆四次曲线 | 选择八点, 两个二次曲面或一个二次曲面和一个球';
+    if(!d.inputs.length)return '椭圆四次曲线 | 选择八点, 二次曲面束, 两个二次曲面或一个二次曲面和一个球';
     if(d.inputs[0].kind!=='point')return '椭圆四次曲线 1/2 | 请选择另一个二次曲面';
     return '椭圆四次曲线 '+d.inputs.length+'/8 | 请选择第 '+(d.inputs.length+1)+' 个点';
   }
@@ -240,6 +254,7 @@ export function viewTool(owner:string,{store,state,current,scene,frame,choices,t
     if(input.kind==='circle')return 'CircleCenter';
     if(input.kind==='curve')return 'ConicCenter';
     if(planar)return;
+    if(input.kind==='quadricSystem')return 'QuarticCenterLocusQuadricSystem';
     if(input.kind==='sphere')return 'SphereCenter';
     if(input.kind==='quadric')return 'QuadricCenter';
     if(input.kind==='surface')return 'SurfaceCenter';
@@ -251,7 +266,8 @@ export function viewTool(owner:string,{store,state,current,scene,frame,choices,t
     if(result?.status!=='valid'||result.value.precision?.tier==='preview-only'||
       result.value.approximate&&!(result.value.precision?.tier==='certified-numeric'&&result.value.precision.certified))
       return '请选择已求值的精确或带证书对象';
-    if(op==='ConicCenter'&&!hasConicCarrier(result))return '请选择圆锥曲线';
+    if(input.kind==='quadricSystem'&&result.value.quadricSystem?.projectiveDimension!==1)return '请选择二次曲面束';
+    if(op==='ConicCenter'&&!hasConicCarrier(result)&&!(result.value.ellipticQuartic&&!planar))return '请选择圆锥曲线或椭圆四次曲线';
     if(op==='SurfaceCenter'&&(result.value.equations?.length!==1||result.value.equations[0].degree!==2))
       return '请选择隐式二次曲面';
     if(op==='LieCenter'){
@@ -691,6 +707,13 @@ export function viewTool(owner:string,{store,state,current,scene,frame,choices,t
       return;
     }
     if(d.personal){finishPersonal(input);return;}
+    if(d.tool&&(curveDescriptor(d.tool)||['EllipticQuartic','Tangent','OsculatingPlane'].includes(d.tool))){
+      const r=state.results.get(input.id);
+      if(!curveSourceAllowed(d.tool,input,r)||d.tool==='CayleyOctad'&&d.inputs.length&&r?.status==='valid'&&r.value.quadricSystem?.projectiveDimension===2){
+        setError(toolPrompt(d,planar));return;
+      }
+      if(d.inputs.some(d=>d.id===input.id)){setError('请选择不同的对象');return;}
+    }
     if(d.tool==='Midpoint'&&input.kind!=='point'){
       const id=centerId(input),result=state.results.get(input.id);
       if(!id||d.inputs.length){setError(toolPrompt(d,planar));return;}
@@ -742,7 +765,8 @@ export function viewTool(owner:string,{store,state,current,scene,frame,choices,t
       setError(d.tool==='AutoIntersect'?'请选择两个不同的对象':input.kind==='point'?'请选择九个不同的点':'请选择三条不同的直线');
       return;
     }
-    if(d.tool==='IdealPoint'||descriptor(d.tool??'')?.library===CUBIC_IMPORT){
+    if(d.tool==='IdealPoint'||descriptor(d.tool??'')?.library===CUBIC_IMPORT&&
+       !['CurveTangent','CurveOsculatingPlane','Tangent','OsculatingPlane'].includes(d.tool??'')){
       const result=state.results.get(input.id);
       if((d.tool==='IdealPoint'||d.tool==='Asymptote')&&(input.kind==='curve'||input.kind==='circle')){
         if(result?.status!=='valid'||result.value.approximate||
@@ -809,6 +833,7 @@ export function viewTool(owner:string,{store,state,current,scene,frame,choices,t
     const toolId=d.tool==='CircleCenterPointPlane'&&inputs[2]?.kind==='triangle'?'CircleCenterPointTriangle':target?.id??d.tool??'';
     const matching=useSheet?sheetInputs(inputs):d.tool==='AutoIntersect'?sheetInputs(inputs,true):inputs;
     const match=d.tool==='Polarity'?(inputs.length===2?polar:undefined):
+      curveDescriptor(toolId)?curveMatch(toolId,matching,state.results):
       closingTool(d.tool)&&input.kind==='point'?undefined:toolCandidates(toolId).find(t=>orderedInputs(t,matching));
     if(!match||d.tool===centerPicker.id||match.id!=='HomothetyCenter'&&match.id!=='PerpendicularLineTetrahedron'&&match.command!=='PrincipalDirection'&&(match.fields?.length||match.scalars||match.branches?.length)){
       d.inputs=inputs;
@@ -824,10 +849,10 @@ export function viewTool(owner:string,{store,state,current,scene,frame,choices,t
       if(target&&(model.state.pending||model.state.results.get(input.id)!==state.results.get(input.id)))
         throw new Error('球几何对象已更新, 请重新选择');
       const existing=[...model.document.definitions,...d.points];
-      const defs=buildOnSheet(match.id,inputs,[],existing,model.document.frameId);
+      const defs=d.tool==='CayleyOctad'?buildOctad(match.id,inputs,existing):buildOnSheet(match.id,inputs,[],existing,model.document.frameId);
       model.change(doc=>doc.add(slot.output([...d.points,...defs])));
       complete(inputs);
-      if(match.group==='cubic'||defs[0].kind==='sphereFamily'||defs[0].kind==='lieSphere'){
+      if(match.group==='cubic'||defs[0].kind==='quadricSystem'||d.tool==='CayleyOctad'||defs[0].kind==='sphereFamily'||defs[0].kind==='lieSphere'){
         select(defs[0].id);setCollapsed(false);
       }else if(defs[0].kind==='lineFamily'){
         if(onFamily)onFamily(defs[0].id);else select(defs[0].id);
@@ -880,6 +905,27 @@ export function viewTool(owner:string,{store,state,current,scene,frame,choices,t
     if(!canReusePoint(d)&&!closingTool(d.tool)&&!d.personal&&isCarrierPoint(point)&&d.inputs.some(o=>o.id===point.id)&&
       !(d.inputs.length===4&&descriptor(d.tool)?.branches)){setError('请选择不同的点');return;}
     finishWith(point);
+  }
+  // A derived direction is a provisional input just like a newly placed
+  // point. Cancel discards it. The consumer and its hidden dependency are
+  // added together only when all required slots have been filled.
+  function infinityInput(input:ConstructionDefinition){
+    if(!active||spherical||parameterTool||!accepts(input)||slot.draft!==draft)return false;
+    if(active==='Point'){
+      perform(m=>{m.change(doc=>doc.add([input]));complete();select(input.id);});
+      return true;
+    }
+    const staged:ConstructionDefinition={...input,internal:true,programLocal:true,
+      name:'Horizon'+input.id.replaceAll('-',''),appearance:{...input.appearance,visible:false}};
+    draft.points.push(staged);
+    try{finishWith(staged);}
+    finally{
+      if(slot.draft===draft&&!draft.inputs.includes(staged)){
+        draft.points=draft.points.filter(p=>p!==staged);
+        redraw();
+      }
+    }
+    return true;
   }
   // Resolve row clicks against the current tool, including shared multi-step inputs.
   function card(id:string|null){
@@ -1234,6 +1280,6 @@ export function viewTool(owner:string,{store,state,current,scene,frame,choices,t
     if(variableSphereTool(active)&&(input.kind==='point'||input.kind==='object')&&!usableConstraint(input.source))return false;
     return allowConstructionHit(input,snap,alt);
   }
-  return {owner,slot,draft,active,picked,references,toggleReference,prompt,controls,precise,acceptsHit,parameterTool,parameterMode,applyConstruction,applyConstructionMany,buildOnSheet,choose,complete,card,pointer,sheetClick,sheetPreview,markers,
+  return {owner,slot,draft,active,picked,references,toggleReference,prompt,controls,precise,acceptsHit,parameterTool,parameterMode,applyConstruction,applyConstructionMany,buildOnSheet,choose,complete,card,infinityInput,pointer,sheetClick,sheetPreview,markers,
     sphere,setSphere,sphereAngles,changeSphereConstraint,generators,chooseGenerator,previewRadius,previewEdges,adoptSelection,commitMethod};
 }

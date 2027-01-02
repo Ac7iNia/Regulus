@@ -19,6 +19,7 @@ import {surfaceSheets,separatedSheets} from './surface-sheets.ts';
 import {surfaceWindow,type SurfaceSource} from './surface-window.ts';
 import {surfaceGradient} from './surface-gradient.ts';
 import {projectedCurve} from './projected-curve.ts';
+import {topologyCurve} from './topology-curve.ts';
 import {planeSection,splitEquations,worldEquation} from './common-surface.ts';
 import {implicitPieces,isolatedFilter} from './implicit-pieces.ts';
 import {boxRadius,displayPosition,planeTrace} from './affine-trace.ts';
@@ -139,6 +140,12 @@ function sampleContour(equations:readonly Equation[],radius:number,n:number,stat
         if(!contacts.points.length)throw new Error(contacts.contacts?'孤立实点位于显示范围外':'当前仿射片内没有实点');
         return {vertices:[],indices:[],normals:[],parts:[],isolated:contacts.points,
           coverage:{status:'verified' as const,unresolved:0}};
+      }
+      // Keep the experiment's own cancellable elimination and cell meters.
+      const topology=!('elimination' in stats)&&topologyCurve(world,radius,n);
+      if(topology){
+        if(stats.tubeBudget!==undefined)auditTubes(world,topology.vertices,topology.indices,n,stats);
+        return topology;
       }
     }
     const pair=previewPair(world);

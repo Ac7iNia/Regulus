@@ -3,9 +3,11 @@
 //! are used for rank; conjugation is confined to exact scalar division.
 mod factors;
 mod minors;
-mod snapshot;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod packed;
+pub(super) mod selected;
+mod snapshot;
+mod wide;
 use super::{cost, Budget, Complex, Matrix, Mode, Reduction, INTERMEDIATE_BITS, TOO_WIDE};
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -255,8 +257,60 @@ fn solve_rows(
         }
         Some((rhs, denominator))
     } else {
-        factors::factor(entries)?.solve(rhs, &mut work)
+        // Clearing denominators scales each identity row independently.
+        // Symmetry of the cleared matrix alone would then be insufficient.
+        let symmetric_inverse = inverse
+            && rhs.iter().enumerate().all(|(i, row)| row[i].is_one())
+            && entries
+                .iter()
+                .enumerate()
+                .all(|(i, row)| (0..i).all(|j| row[j] == entries[j][i]));
+        if let Some(factors) = factors::factor(entries) {
+            return factors.solve(rhs, symmetric_inverse, &mut work);
+        }
+        primitive_solve(entries, rhs, work)
     }
+}
+
+// A = D P with D the positive row contents. Integer triangular
+// factors may exist for P even when A has a non-integral multiplier.
+// Solve P Y = lcm(D) D^-1 B. The scaled identity is not an identity
+// RHS, even if the primitive matrix happens to be symmetric.
+fn primitive_solve(
+    a: &[Vec<i64>],
+    mut rhs: Vec<Vec<BigInt>>,
+    mut work: Budget,
+) -> Option<(Vec<Vec<BigInt>>, BigInt)> {
+    let n = a.len();
+    work.charge((n * (n + rhs.first()?.len())) as u64).ok()?;
+    let mut content = Vec::with_capacity(n);
+    for row in a {
+        let mut d = 0u64;
+        for v in row {
+            d = d.gcd(&v.unsigned_abs());
+            if d == 1 {
+                break;
+            }
+        }
+        if d == 0 {
+            return None;
+        }
+        content.push(i64::try_from(d).ok()?);
+    }
+    if content.iter().all(|&d| d == 1) {
+        return None;
+    }
+    let primitive = a
+        .iter()
+        .zip(&content)
+        .map(|(row, d)| row.iter().map(|x| x / d).collect())
+        .collect::<Vec<_>>();
+    let factors = factors::factor(&primitive)?;
+    let diag = content.into_iter().map(BigInt::from).collect::<Vec<_>>();
+    let multiplier = normalize(&mut rhs, &diag)?;
+    let (values, divisor) = factors.solve(rhs, false, &mut work)?;
+    let common = divisor * multiplier;
+    (common.bits() <= INTERMEDIATE_BITS).then_some((values, common))
 }
 
 // A^T B, after clearing the row norms from B. At most 256 products
@@ -366,6 +420,57 @@ fn normalize(rhs: &mut [Vec<BigInt>], diag: &[BigInt]) -> Option<BigInt> {
         }
     }
     Some(den)
+}
+
+#[cfg(test)]
+mod symmetric_inverse_tests {
+    use super::*;
+
+    fn rows(a: [[i64; 2]; 2]) -> Vec<Vec<BigInt>> {
+        a.map(|r| r.map(BigInt::from).to_vec()).to_vec()
+    }
+
+    #[test]
+    fn primitive_rows_scale_the_original_rhs_including_inverse() {
+        let a = vec![vec![3, 0], vec![-10, 5]];
+        let id = rows([[1, 0], [0, 1]]);
+        assert!(solve_rows(&a, id.clone(), true, Budget(0)).is_none());
+        assert_eq!(
+            solve_rows(&a, id, true, Budget(100)),
+            Some((rows([[5, 0], [10, 3]]), BigInt::from(15)))
+        );
+        let b = rows([[1, 2], [4, -1]]);
+        assert_eq!(
+            solve_rows(&a, b, false, Budget(100)),
+            Some((rows([[5, 10], [22, 17]]), BigInt::from(15)))
+        );
+        assert!(solve_rows(
+            &[vec![3, 0], vec![0, 0]],
+            rows([[1, 0], [0, 1]]),
+            true,
+            Budget(100)
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn lower_triangle_charges_only_required_updates_after_pivoting() {
+        // Swap the first pivot to 1. One forward update, one back update
+        // in column 0. Computing column 1 again would cost a third unit.
+        let a = vec![vec![-2, 1], vec![1, -1]];
+        let id = rows([[1, 0], [0, 1]]);
+        let expected = (rows([[-1, -1], [-1, -2]]), BigInt::one());
+        assert_eq!(solve_rows(&a, id.clone(), true, Budget(2)), Some(expected));
+        assert!(solve_rows(&a, id, true, Budget(1)).is_none());
+        // Same cached factors, but clearing unequal row denominators
+        // yielded this symmetric A and a nonidentity diagonal RHS.
+        let scaled = rows([[3, 0], [0, 4]]);
+        assert!(solve_rows(&a, scaled.clone(), true, Budget(2)).is_none());
+        assert_eq!(
+            solve_rows(&a, scaled, true, Budget(3)),
+            Some((rows([[-3, -4], [-3, -8]]), BigInt::one()))
+        );
+    }
 }
 
 #[cfg(test)]
@@ -548,10 +653,15 @@ pub(super) fn product(a: &Matrix, b: &Matrix) -> Result<Matrix, String> {
         .rows
         .iter()
         .map(|r| clear(r.iter()))
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>();
     let right = (0..b.shape().1)
         .map(|j| clear(b.rows.iter().map(|r| &r[j])))
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>();
+    let (left, right) = match (left, right) {
+        (Ok(l), Ok(r)) => (l, r),
+        (Err(e), _) | (_, Err(e)) if e == TOO_WIDE => return wide::product(a, b),
+        (Err(e), _) | (_, Err(e)) => return Err(e),
+    };
     let small = small(&left).and_then(|l| small(&right).map(|r| (l, r)));
     let mut budget = Budget::dense(a, Some(b));
     let mut rows = Vec::with_capacity(left.len());
@@ -608,6 +718,17 @@ pub(super) fn eliminate(
         }
         a.push(row.cells);
     }
+    let scales = if mode != Mode::Determinant && wide::wide(&a) {
+        let scales = wide::remove_content(&mut a, n);
+        if wide::wide(&a) {
+            if let Some(result) = wide::witness(&a, n, mode == Mode::Rank, &scales, &mut budget) {
+                return Ok(result);
+            }
+        }
+        Some(scales)
+    } else {
+        None
+    };
     let right = if width > n {
         a.iter_mut().map(|r| r.split_off(n)).collect()
     } else {
@@ -665,7 +786,7 @@ pub(super) fn eliminate(
                 continue;
             }
             let (num, den) = a[i][j].clone().fraction(&previous)?;
-            rows[i][j] = num.value(den)?;
+            rows[i][j] = wide::restore(num, den, scales.as_deref(), n, pivot, j)?;
         }
     }
     Ok(Reduction {

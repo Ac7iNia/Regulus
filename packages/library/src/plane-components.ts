@@ -1,7 +1,10 @@
 import type {ConstructionDefinition,ConstructionResult,Equation,ExactComplexInput,GeometryValue,
   HomogeneousInput,KernelPort,LibraryImport} from '@projective3d/contracts';
-import {formEquation,formPolynomial,splitEquations,worldEquation} from './common-surface.ts';
+import {formEquation,formPolynomial,planeProjection,planeSection as restrictPlane,pullback,splitEquations,worldEquation} from './common-surface.ts';
+import {inverseFrame} from './coordinate-frame.ts';
+import {frameRevision} from './equation-revision.ts';
 import {complexCoordinates} from './complex-roots.ts';
+import {complexLinearFactors} from './complex-linear.ts';
 import {quadricCoefficients} from './conic-components.ts';
 import {CoefficientField,equationOf,extensionPolynomials,isAlgebraicEquation} from './equations.ts';
 import {selectedNorm} from './selected-norm.ts';
@@ -9,20 +12,22 @@ import {planeCoefficients} from './equation-type.ts';
 import type {ExtensionTool} from './extension.ts';
 import {divideForm,factorForm} from './form-factors.ts';
 import {divideComplex,extensionForms,realForm,type ComplexForm} from './form-factors-extension.ts';
+import {geometricSection,irreducibleComplexSection} from './form-factors-geometric.ts';
 import {separatedIrreducible} from './form-factors-high.ts';
 import {pencilBasis} from './form-factors-pencil.ts';
 import {compute,output} from './geometry.ts';
 import {Ring} from './ideal.ts';
-import {coefficient,type Polynomial} from './polynomial.ts';
+import {parallelComponents,sectionComponents} from './plane-component-cache.ts';
+import {coefficient,plus,times,type Polynomial} from './polynomial.ts';
 import {quadricNorm} from './quadric-products.ts';
 import {compare,decompose,encode,isolatedCoordinates,negate,one,trim,zero as nil,type Poly} from './roots.ts';
 import {spaceComponents} from './space-components.ts';
 
 type Components=NonNullable<GeometryValue['planeComponents']>;
 type Component=Components['items'][number];
-type Section=Pick<Components,'plane'|'restriction'>&{imaginaryRestriction?:Equation};
+type Section=Pick<Components,'plane'|'restriction'>&{imaginaryRestriction?:Equation;
+  local?:{restriction:Equation;lift:(e:Equation)=>Equation}};
 type Curve=(d:ConstructionDefinition,pair:Equation[],kernel:KernelPort)=>ConstructionResult;
-const cache=new WeakMap<GeometryValue,Components>();
 const zero=(x:ExactComplexInput)=>typeof x==='string'?x==='0':x[0]==='0'&&x[1]==='0';
 
 // A double plane in a pencil and a residual pair after removing a common
@@ -33,9 +38,39 @@ function sectionOf(value:GeometryValue):Section{
     throw new Error('需要平面与曲面的精确截线');
   if(split?.status==='shared')throw new Error('整个平面包含在曲面内, 没有有限的截线分量');
   if(split?.status==='unknown')throw new Error(split.reason);
-  if(planeSection&&!planeSection.weights)return planeSection;
+  const cached=planeSection&&!planeSection.weights?planeSection:undefined;
+  const shared=equations[0].frame&&frameRevision(equations[0].frame)===frameRevision(equations[1].frame);
+  if(cached&&(!shared||cached.restriction.degree<8||cached.restriction.degree>64||
+    cached.restriction.terms.length>1200||split?.status!=='coprime'||equations.some(isAlgebraicEquation)||
+    isAlgebraicEquation(cached.plane)||isAlgebraicEquation(cached.restriction)))return cached;
   if(split?.status==='coprime'&&equations.every(e=>e.degree===1))
     return {plane:worldEquation(equations[0]),restriction:worldEquation(equations[1])};
+  if(split?.status==='coprime'&&equations[0].frame&&shared){
+    // Composing the two rational substitutions first avoids re-reading
+    // hundreds of coordinates of the same selected root as new atoms.
+    // The inverse checks all four finite vertices and non-coplanarity.
+    const rows=inverseFrame(equations[0].frame);
+    const local=restrictPlane(equations.map(({degree,terms})=>({degree,terms})));
+    if(local&&!local.weights&&local.restriction.degree>=3){
+      if(cached&&local.restriction.terms.length>=cached.restriction.terms.length)return cached;
+      const plane=worldEquation(equations.find(e=>e.degree===1)!);
+      const projection=planeProjection(plane);
+      const matrix=rows.map(row=>row.map((_,j)=>row.reduce((a,c,k)=>plus(a,times(c,projection[k][j])),nil)));
+      const lift=(e:Equation)=>e.terms.length?pullback(e,matrix):e;
+      const restriction=lift(local.restriction);
+      if(cached){
+        // Use a sparse local chart only after replaying both equations
+        // in the exact same world coordinates as the given restriction.
+        const r=new Ring([...'xyzw']);
+        if(cached.restriction.degree!==restriction.degree||
+            r.sub(formPolynomial(plane),formPolynomial(cached.plane)).size||
+            r.sub(formPolynomial(restriction),formPolynomial(cached.restriction)).size)
+          throw new Error('局部截线与世界限制不一致');
+      }
+      return {plane,restriction,local:{restriction:local.restriction,lift}};
+    }
+  }
+  if(cached)return cached;
   throw new Error('平面限制未能认证');
 }
 
@@ -305,40 +340,66 @@ function smooth(ring:Ring,equation:Equation){
 }
 
 export function planeComponents(value:GeometryValue,kernel:KernelPort):Components{
-  const known=value.planeComponents??cache.get(value);
-  if(known)return known;
-  const data=value.complexSection&&!value.approximate?
-    splitComplexSection(value.complexSection,kernel):splitSection(sectionOf(value),kernel);
-  cache.set(value,data);
-  return data;
+  if(value.planeComponents)return value.planeComponents;
+  return sectionComponents(value,kernel,()=>{
+    if(value.complexSection&&!value.approximate)return splitComplexSection(value.complexSection,kernel);
+    const section=sectionOf(value);
+    const surface=!section.local&&value.split?.status==='coprime'?
+      value.equations?.find(e=>e.degree>1):undefined;
+    return parallelComponents(surface,kernel,section,()=>splitSection(section,kernel));
+  });
 }
 
 function splitSection(section:Section,kernel:KernelPort):Components{
-  const {plane,restriction}=section;
-  const result=factorForm(restriction);
+  const {plane,restriction,local}=section;
+  const result=factorForm(local?.restriction??restriction);
   let warning:string|undefined,ring:Ring|undefined;
   const groups=result.factors.map(({equation,multiplicity,proof}):Component[]=>{
     try{
-      if(equation.degree===1)return [linear(plane,equation,multiplicity,kernel)];
-      if(equation.degree===2)return quadratic(section,equation,multiplicity,kernel);
-      if(proof?.absolute)return [block(plane,equation,multiplicity)];
-      // The high-degree path also covers cubic factors of larger sections.
-      const lines=binary(plane,equation,multiplicity,kernel);
-      if(lines)return lines;
-      const conics=conicPair(section,equation,multiplicity,kernel);
-      if(conics)return conics;
-      const diagonal=diagonalPair(section,equation,multiplicity,kernel);
-      if(diagonal)return diagonal;
+      const world=()=>local?local.lift(equation):equation;
+      if(equation.degree===1)return [linear(plane,world(),multiplicity,kernel)];
+      if(equation.degree===2)return quadratic(section,world(),multiplicity,kernel);
+      if(proof?.absolute)return [block(plane,world(),multiplicity)];
+      if(!local){
+        const lines=binary(plane,equation,multiplicity,kernel);
+        if(lines)return lines;
+        const conics=conicPair(section,equation,multiplicity,kernel);
+        if(conics)return conics;
+        const diagonal=diagonalPair(section,equation,multiplicity,kernel);
+        if(diagonal)return diagonal;
+      }
       if(equation.degree>36&&!isAlgebraicEquation(equation)&&separatedIrreducible(equation,{left:400000}))
-        return [block(plane,equation,multiplicity)];
-      if(smooth(ring??=new Ring(['a','b','c'],'grevlex'),equation))return [block(plane,equation,multiplicity)];
+        return [block(plane,world(),multiplicity)];
+      // Singular gradient ideals can exhaust the elimination budget
+      // before the much smaller affine orbit computation is attempted.
+      // Conversely a failed orbit lift leaves the smoothness test valid.
+      let absolute:ReturnType<typeof geometricSection>;
+      try{absolute=geometricSection(equation);}
+      catch(error){
+        if(!smooth(ring??=new Ring(['a','b','c'],'grevlex'),equation))throw error;
+        return [block(plane,world(),multiplicity)];
+      }
+      if(absolute)return absolute.map(({form,multiplicity:m}):Component=>{
+        if(local)form={real:local.lift(form.real),imaginary:local.lift(form.imaginary)};
+        const count=m*multiplicity,degree=form.real.degree;
+        if(!form.imaginary.terms.length)return degree===1?
+          linear(plane,form.real,count,kernel):block(plane,form.real,count);
+        if(degree!==1)return {complexEquation:form,degree,multiplicity:count,field:'complex',real:false};
+        const coefficient=(e:Equation,i:number)=>e.terms.find(t=>t.powers[i]===1)?.coefficient??'0';
+        const entry=(i:number):ExactComplexInput=>[coefficient(form.real,i),coefficient(form.imaginary,i)];
+        const row:HomogeneousInput=[entry(0),entry(1),entry(2),entry(3)];
+        const line=compute(kernel,{protocolVersion:1,op:'construct',tool:'IntersectPlanes',
+          planes:[planeCoefficients(plane),row]}) as GeometryValue;
+        return {line:{...line,extent:'line',multiplicity:count},degree,multiplicity:count,field:'complex',real:false};
+      });
+      if(smooth(ring??=new Ring(['a','b','c'],'grevlex'),equation))return [block(plane,world(),multiplicity)];
       // Rational irreducibility alone does not certify geometric irreducibility.
       warning??=result.warning??'高次因子的复分解尚未完成';
     }catch(error){
       warning??=error instanceof Error?error.message:
         error&&typeof error==='object'&&'reason' in error?String(error.reason):'截线分量未能完全分离';
     }
-    return [{...block(plane,equation,multiplicity),unresolved:true}];
+    return [{...block(plane,local?local.lift(equation):equation,multiplicity),unresolved:true}];
   });
   const items:Component[]=[];
   for(const group of groups.sort((a,b)=>a[0].degree-b[0].degree)){
@@ -366,6 +427,19 @@ function splitComplexSection(f:NonNullable<GeometryValue['complexSection']>,kern
   const original={plane,restriction:real,imaginaryRestriction:imaginary};
   if(!real.terms.length||!imaginary.terms.length)
     return {...splitSection({plane,restriction:real.terms.length?real:imaginary},kernel),...original};
+  try{
+    const factors=complexLinearFactors(f);
+    if(factors)return {...original,complete:true,items:factors.map(({form,multiplicity}):Component=>{
+      if(!form.imaginary.terms.length)return linear(plane,form.real,multiplicity,kernel);
+      const value=(e:Equation,i:number)=>e.terms.find(t=>t.powers[i])?.coefficient??'0';
+      const entry=(i:number):ExactComplexInput=>[value(form.real,i),value(form.imaginary,i)];
+      const line=compute(kernel,{protocolVersion:1,op:'construct',tool:'IntersectPlanes',
+        planes:[planeCoefficients(plane),[entry(0),entry(1),entry(2),entry(3)]]}) as GeometryValue;
+      return {line:{...line,extent:'line',multiplicity},complexEquation:form,degree:1,multiplicity,field:'complex',real:false};
+    })};
+    if(irreducibleComplexSection(f))return {...original,complete:true,
+      items:[{complexEquation:{real,imaginary},degree:real.degree,multiplicity:1,field:'complex',real:false}]} satisfies Components;
+  }catch{/* Keep the exact norm and division route for an inconclusive reduction. */}
   if(real.degree>128)throw new Error('复截线范数超出分解预算');
   const norm=extensionForms(all.map(t=>t.coefficient)).norm(f);
   const candidates=splitSection({plane,restriction:norm},kernel);

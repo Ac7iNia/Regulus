@@ -3,7 +3,8 @@ import {certifiedBasis,changeVariables,coefficient,encode,factorForm,intersectId
   Ring,saturateIdeal,withRingBudget,type Polynomial as P} from '@projective3d/library';
 import {axes,rational} from './singular-polynomial.ts';
 import {degree} from './singular-expansion.ts';
-import {chartClosure,powerCandidates} from './singular-scheme-closure.ts';
+import {chartClosure,powerCandidates,sparseCorrection} from './singular-scheme-closure.ts';
+import {smoothProjectiveGraph} from './singular-scheme-graph.ts';
 
 // Each layer records an ideal, not a list of sampled points. "Embedded"
 // means the entire layer lies on the Jacobian divisor. The other layers
@@ -286,6 +287,10 @@ export function singularScheme(system:Equation[],common:Equation|undefined,frame
     const factors=divisor?factorForm(divisor):undefined;
     const result:SingularScheme={divisor,divisors:factors?.factors??[],quotient:forms.map(p=>equation(p,frame)),layers:[]};
     if(factors&&!factors.complete)result.warning=factors.warning??'奇异除数分解未完成';
+    if(!h){
+      const sparse=sparseCorrection(r,forms,p=>equation(p,frame),rows=>singularScheme(rows,undefined,frame));
+      if(sparse)return sparse;
+    }
     // Finite free projection proves depth two, in particular saturation.
     // Avoid rebuilding four chart intersections for such a curve.
     let ideal:P[]|undefined,raw:P[]|undefined;
@@ -295,6 +300,17 @@ export function singularScheme(system:Equation[],common:Equation|undefined,frame
       if(info.dimension===1&&admitsProjection(r,forms,info))ideal=raw;
     }
     ideal??=closure(r,forms,raw);
+    if(!h&&forms.length>2){
+      const data=leadingInfo(r,ideal);
+      const graph=data.dimension===1&&smoothProjectiveGraph(r,forms,data);
+      if(graph){
+        const equations=ideal.map(f=>equation(f,frame));
+        result.layers.push({role:'residual',dimension:1,degree:data.degree,equations,
+          support:graph.support?.map(f=>equation(f,frame))??equations,supportDegree:graph.degree,
+          multiplicity:graph.multiplicity,smoothSupport:true});
+        return result;
+      }
+    }
     const budget={remaining:12};
     const pieces=separateDivisor(r,ideal,h).flatMap(p=>separateFactors(r,p,budget,h?undefined:forms));
     for(const {ideal,role,excessLength} of pieces){

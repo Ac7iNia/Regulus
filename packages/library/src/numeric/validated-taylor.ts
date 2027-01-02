@@ -1,8 +1,9 @@
-import {ball,ballBinary,decimalBall,type NumericBall as B} from './ball.ts';
+import {ball,ballBinary,ballUnary,decimalBall,verified,type NumericBall as B} from './ball.ts';
 import {checkImplicitProgram,projectImplicit} from './validated-projection.ts';
 import {directions,type Directions} from './validated-directions.ts';
 import {chartEvents} from './validated-events.ts';
-import {dd,ddAdd,ddMul,ddSqrt,ddSub,twoProd,twoSum,type DD} from './dd.ts';
+import {constantEnclosure,prepareConstants} from './validated-constants.ts';
+import {dd,ddAdd,ddMul,ddSub,twoProd,twoSum,type DD} from './dd.ts';
 import type {JetProgram} from './jet-program.ts';
 import type {OdeOptions,OdeProblem} from './ode.ts';
 import type {FlowChart} from '../riemannian/flow-types.ts';
@@ -102,68 +103,14 @@ function hull(a:B,b:B){
   return ball(center.mid,Math.max(mag(sub(a,center)),mag(sub(b,center))),'dd',a.estimate||b.estimate);
 }
 
-type PairCache=Map<B,Partial<Record<string,B>>>;
-function elementary(op:string,x:B,pairs:PairCache):B{
-  if(op==='log'){
-    if(!positive(x))throw new RangeError('对数区间接触零或负数');
-    const k=Math.floor(Math.log2(x.mid.hi));
-    if(Math.abs(k)>1022)throw new RangeError('对数区间超出正规数范围');
-    const y=mul(x,exact(2**-k)),z=div(sub(y,one),add(y,one));
-    if(mag(z)>.5)throw new RangeError('对数区间需进一步细分');
-    // log(y) = 2 atanh(z). Omit terms from z^129 onward. The tail is
-    // at most 2*(1/2)^129/(129*(1-1/4)) < 1e-40 on this entire box.
-    const z2=mul(z,z);
-    let sum=z,term=z;
-    for(let i=3;i<129;i+=2){
-      term=mul(term,z2);
-      sum=add(sum,div(term,exact(i)));
-    }
-    const ln2=add(decimalBall('0.693147180559945309417232121458176568','dd'),ball(0,2e-36,'dd'));
-    return add(mul(exact(k),ln2),add(add(sum,sum),ball(0,1e-40,'dd')));
-  }
-  if(op==='sqrt'){
-    if(!positive(x))throw new RangeError('平方根区间接触零');
-    const y=exact(ddSqrt(x.mid));
-    // |sqrt(x)-y| <= |x-y^2|/y for y>0. The midpoint routine alone
-    // does not supply a directed rounding guarantee.
-    if(!positive(y))throw new RangeError('平方根区间无效');
-    return ball(y.mid,mag(div(sub(x,mul(y,y)),y)),'dd');
-  }
-  if(!['exp','sin','cos','sinh','cosh'].includes(op))throw new RangeError('区间验证暂不支持此运算');
-  const key=x,cached=pairs.get(key);
-  if(cached?.[op])return cached[op];
-  const exp=op==='exp',hyper=op.endsWith('h');
-  let halves=0;
-  while(mag(x)>.5){
-    if(++halves>16)throw new RangeError('初等函数区间过大');
-    x=mul(half,x);
-  }
-  // On [-1/2,1/2] the Taylor remainder after degree 32 is bounded by
-  // 2*(1/2)^33/33! < 1e-45 for exp, sin, cos, sinh and cosh.
-  let even=one,odd=zero,term=one;
-  for(let k=1;k<=32;k++){
-    term=div(mul(x,term),integers[k]);
-    const signed=!exp&&!hyper&&(k&2)?sub(zero,term):term;
-    if(k&1)odd=add(odd,signed);else even=add(even,signed);
-  }
-  const tail=ball(0,1e-45,'dd');
-  if(exp){
-    let y=add(add(even,odd),tail);
-    while(halves--)y=mul(y,y);
-    return y;
-  }
-  even=add(even,tail);odd=add(odd,tail);
-  while(halves--){
-    const product=mul(even,odd);
-    even=(hyper?add:sub)(mul(even,even),mul(odd,odd));
-    odd=add(product,product);
-  }
-  // The tape carries a paired sine/cosine for the chain rule. Both were
-  // enclosed by this evaluation, for this exact same immutable input box.
-  const pair=cached??{};
-  pair[hyper?'sinh':'sin']=odd;pair[hyper?'cosh':'cos']=even;
-  pairs.set(key,pair);
-  return op.startsWith('s')?odd:even;
+const smooth=new Set(['sqrt','exp','sin','cos','sinh','cosh','asin','acos','atan','asinh','acosh','atanh']);
+function elementary(op:string,x:B){
+  // The zero-order seed has the same directed image as a standalone
+  // scalar. Derivatives still require an open smooth domain: the tape
+  // retains the reciprocal guards of the inverse functions.
+  if(op==='sqrt'&&!positive(x))throw new RangeError('平方根区间接触零');
+  if(op!=='log'&&!smooth.has(op))throw new RangeError('区间验证暂不支持此运算');
+  return ballUnary(op,x);
 }
 
 /** Interval Taylor recurrence, independent of the floating solver tape
@@ -171,15 +118,15 @@ function elementary(op:string,x:B,pairs:PairCache):B{
  * at every possible initial point of the autonomous system (y,t)'=(f,1). */
 function series(program:JetProgram,x:B[],time:B,order:number,direction?:B[]):Series{
   const y=[x],rows:Series=[];
-  let pairs:PairCache|undefined;
   for(let k=0;k<order;k++){
     const row:B[]=[];
     rows.push(row);
-    for(const {op,a,b,high,low,sign,literal} of program.registers){
+    for(const register of program.registers){
+      const {op,a,b,high,low,sign,literal}=register;
       let z=zero;
       switch(op){
         case 'local':z=a===x.length?(k===0?time:k===1?one:zero):k===1&&direction?direction[a]:y[k][a];break;
-        case 'constant':if(!k)z=literal===undefined?exact(dd(high,low)):literalBall(literal);break;
+        case 'constant':if(!k)z=constantEnclosure(register)??(literal===undefined?exact(dd(high,low)):literalBall(literal));break;
         case 'neg':z=sub(zero,row[a]);break;
         case '+':z=add(row[a],row[b]);break;
         case '-':z=sub(row[a],row[b]);break;
@@ -191,7 +138,7 @@ function series(program:JetProgram,x:B[],time:B,order:number,direction?:B[]):Ser
           for(let i=0;i<k;i++)z=sub(z,mul(rows[i][row.length],rows[k-i][b]));
           z=div(z,rows[0][b]);break;
         default:
-          if(!k)z=elementary(op,row[a],pairs??=new Map());
+          if(!k)z=elementary(op,row[a]);
           else {
             // (f(x))'=sign*x'*g(x), including paired registers for sin/cos.
             for(let i=1;i<=k;i++)z=add(z,mul(integers[i],mul(rows[i][a],rows[k-i][b])));
@@ -207,7 +154,11 @@ function series(program:JetProgram,x:B[],time:B,order:number,direction?:B[]):Ser
 
 export function intervalValues(program:JetProgram,x:readonly B[]){
   if(program.inputs>x.length)throw new RangeError('区间验证坐标维数不足');
-  return series(program,x.slice(),zero,1)[1].map(v=>({...v,mid:{...v.mid}}));
+  const inputs=Array.from(x,input=>{
+    const {mid,radius,estimate}=verified(input);
+    return ball(mid,radius,'dd',estimate);
+  });
+  return series(program,inputs,zero,1)[1].map(v=>({...v,mid:{...v.mid}}));
 }
 
 // For a geodesic the metric must stay positive on the whole tube. Verify
@@ -331,8 +282,8 @@ export function checkValidation(problem:OdeProblem,options:OdeOptions){
   }
   const programs=charts?.flatMap(c=>[c.metric,c.world,c.quality,c.implicit,
     ...(c.transitions?.flatMap(e=>[e.forward,e.inverse])??[])])??[problem.validationChart?.metric];
-  const supported=new Set(['local','constant','+','-','neg','*','/','sqrt','exp','sin','cos','sinh','cosh']);
-  if(charts)supported.add('log');
+  const supported=new Set(['local','constant','+','-','neg','*','/',...smooth]);
+  if(charts||options.adaptivePrecision)supported.add('log');
   for(const q of [p,...(problem.chartPrograms??[]),...programs]){
     if(q?.registers.some(r=>!supported.has(r.op)))
       throw new RangeError('区间验证暂不支持此运算');
@@ -499,17 +450,20 @@ function push(edge:ChartTransition,state:B[],point:B[],tail:number){
 
 // Verify uncertain implicit data before integrating the nominal path. Keep
 // the proof tied to the original input even when its center needs moving.
-export function prepareTaylor(problem:OdeProblem,options:OdeOptions){
+export function prepareTaylor(problem:OdeProblem,options:OdeOptions,adaptive=false){
   // Bind the field and embedding before any callback. Even without a
   // switch, different fields can share an endpoint, and world queries
   // read the embedding after integration. Preserve shared tape identities.
   const {validationAtlas,chartPrograms,program,validationChart,t0,tMax}=problem;
   problem={...problem,...structuredClone({validationAtlas,chartPrograms,program,validationChart,t0,tMax})};
   const radii=checkValidation(problem,options);
+  const constants=adaptive?prepareConstants(problem.program!,options.budget):undefined;
   const first=problem.initial.map((x,i)=>ball(scalar(x),radii?.[i]??0,'dd'));
+  const snapshot=adaptive?{program:problem.program!,initial:first.map(x=>({...x.mid})),
+    t0:scalar(problem.t0??0),tMax:scalar(problem.tMax)}:undefined;
   const atlas=problem.validationAtlas,constraint=atlas?.charts[0]?.implicit;
   const projected=constraint&&first.some(x=>x.radius)?projectImplicit(constraint,first,atlas!.tail,intervalValues,options.budget):undefined;
-  return {nominal:projected?.nominal,enclose:(state:DD[],schedule:ChartDecision[])=>
+  return {nominal:projected?.nominal,snapshot,elevated:constants?.elevated,enclose:(state:DD[],schedule:ChartDecision[])=>
     enclose(problem,options,state,schedule,projected?.state??first,projected?.correction)};
 }
 
@@ -565,10 +519,10 @@ function enclose(problem:OdeProblem,options:OdeOptions,state:DD[],schedule:Chart
       if(!proofs.has(edge)){
         const a=charts![chart],b=charts![to];
         checkTransitionIdentity(a,b,edge,x.slice(0,a.n));
-        // Branch-dependent square roots need a fresh sign proof at every
-        // visit. Only identities independent of the local box are reusable.
+        // A principal inverse can move to another branch on a later
+        // visit, even when a derivative guard (e.g. atan) has no sqrt.
         if(![a.metric,b.metric,a.world,b.world,edge.forward,edge.inverse].some(p=>
-          p.registers.some(r=>r.op==='sqrt')))proofs.add(edge);
+          p.registers.some(r=>['sqrt','asin','acos','atan','acosh'].includes(r.op))))proofs.add(edge);
       }
       first=push(edge,x,point,atlas!.tail);
       if(frame)first=frame.change(edge.forward,first,x);

@@ -8,7 +8,7 @@ export type SavedViews=NonNullable<FileView['workspace']>;
 export const maxExtraCameras=8;
 export const maxPlaneWindows=96;
 export type ViewLayout=Pick<WorkspaceLayout,'arrangement'|'view'|'dockTree'|'desktop'>;
-type ViewExtras=Pick<SavedViews,'bookmarks'|'pinnedObjects'|'localHidden'|'algebra'|'algebraActive'|'mainGuideHidden'|'lineSpace'|'sphereSpace'|'dependencies'|'projectiveBall'>;
+type ViewExtras=Pick<SavedViews,'bookmarks'|'pinnedObjects'|'localHidden'|'algebra'|'algebraActive'|'mainGuideHidden'|'lineSpace'|'sphereSpace'|'dependencies'|'projectiveBall'|'infinityView'>;
 
 // Capture at save time, including a pose pending renderer initialization.
 // The viewport's cameraState() masks temporary off-box point navigation.
@@ -35,6 +35,7 @@ export function captureViews(layout:ViewLayout,active:string,cameras:readonly Ca
     ...(sphere&&{sphereSpace:camera?{...sphere,camera}:sphere}),
     ...(extras.dependencies&&{dependencies:true}),
     ...(extras.projectiveBall&&{projectiveBall:true}),
+    ...(extras.infinityView&&{infinityView:extras.infinityView}),
     ...(extras.algebra!==undefined&&{algebra:extras.algebra}),
     ...(extras.algebra&&extras.algebraActive&&{algebraActive:true}),
     ...(extras.bookmarks?.length&&{bookmarks:extras.bookmarks}),
@@ -61,6 +62,7 @@ export function restoreViews(view?:DrawingView){
     ...(saved?.sphereSpace&&{sphereSpace:saved.sphereSpace}),
     ...(saved?.dependencies&&{dependencies:true}),
     ...(saved?.projectiveBall&&{projectiveBall:true}),
+    ...(saved?.infinityView&&{infinityView:saved.infinityView}),
     ...(saved?.algebra!==undefined&&{algebra:saved.algebra}),
     ...(saved?.algebraActive&&{algebraActive:true}),
     ...saved?.mainGuideHidden&&{mainGuideHidden:true},

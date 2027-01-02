@@ -6,7 +6,7 @@ import type { ConstructionRegistry } from './index.ts';
 import {mapEvaluator} from './homogeneous-map.ts';
 import { compute, guarded, output } from './geometry.ts';
 
-export type ToolGroup='sphereGeometry'|'differential'|'symmetry'|'lineGeometry'|'linear'|'command'|'numeric'|'equation'|'point'|'line'|'plane'|'sphere'|'conic'|'quadric'|'cubic'|'quartic'|'circle'|'polyhedron'|'polytopes'|'intersection'|'projective'|'polarity'|'tetrahedron'|'tetraTransform'|'twistedCubic'|'triangle';
+export type ToolGroup='sphereGeometry'|'differential'|'symmetry'|'lineGeometry'|'linear'|'command'|'numeric'|'equation'|'point'|'line'|'plane'|'sphere'|'conic'|'quadric'|'cubic'|'quartic'|'circle'|'polyhedron'|'polytopes'|'intersection'|'projective'|'polarity'|'tetrahedron'|'tetraTransform'|'spaceCurve'|'ellipticQuartic'|'twistedCubic'|'triangle';
 export interface ToolDescriptor {
   /** Projective relations distinguish the source from the target, even for mixed inputs. */
   projectiveRelation?:boolean;

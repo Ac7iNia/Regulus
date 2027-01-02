@@ -1,9 +1,10 @@
 import type {Equation} from '@projective3d/contracts';
-import {certifiedBasis,CoefficientField,intersectIdeals,standardBoxes,Ring,univariate as u,
+import {certifiedBasis,CoefficientField,intersectIdeals,primaryDecomposition,rationalOrbits,standardBoxes,Ring,univariate as u,
   withRingBudget,type Polynomial as P} from '@projective3d/library';
 import {axes,rational} from './singular-polynomial.ts';
 import {admitsProjection,singularLocus,type SingularLayer,type SingularScheme} from './singular-scheme.ts';
-import {chartClosure,powerCandidates} from './singular-scheme-closure.ts';
+import {chartClosure,powerCandidates,sparseCorrection} from './singular-scheme-closure.ts';
+import {smoothProjectiveGraph} from './singular-scheme-graph.ts';
 
 class Restrict{
   readonly factor:u.Poly;
@@ -47,9 +48,9 @@ function projected(r:Ring,field:CoefficientField,base:u.Poly,system:Equation[],f
     return {degree:size(terms[0]),terms,...(frame&&{frame})};
   }
   const subset=(a:P[],b:P[])=>a.every(p=>!r.divide(p,b).r.size);
-  function present(generators:P[],guards=coordinates){
+  function present(generators:P[],guards=coordinates,minimize=true){
     const info=guards===coordinates?(all:P[])=>describe(all,false):undefined;
-    return describe(chartClosure(r,[...generators,modulus],info,guards));
+    return describe(chartClosure(r,[...generators,modulus],info,guards),minimize);
   }
   // Both saturation and intersection contract a certified lex basis.
   // Their contracted rows are already a basis in the original order.
@@ -86,8 +87,13 @@ function projected(r:Ring,field:CoefficientField,base:u.Poly,system:Equation[],f
     }
     return {all,forms,dimension,degree,constant:boxes.constant};
   }
-  const source=system.map(lift),original=present(source);
-  if(original.dimension!==1)return;
+  const source=system.map(lift);
+  const sparse=sparseCorrection(r,source,equation,rows=>projected(r,field,base,rows,frame),modulus);
+  if(sparse)return {...sparse,quotient:system.map(e=>({...e,...(frame&&{frame})}))};
+  const raw=present(source,coordinates,false);
+  if(raw.dimension!==1)return;
+  const graph=smoothProjectiveGraph(r,source,raw,modulus);
+  const original=graph||raw.forms.length<=2?raw:describe(raw.all);
   function nilpotent(p:P,bound=original.degree){
     let v=r.divide(p,original.all).r;
     for(let power=1;v.size&&power<bound;power*=2)v=r.divide(r.mul(v,v),original.all).r;
@@ -95,7 +101,69 @@ function projected(r:Ring,field:CoefficientField,base:u.Poly,system:Equation[],f
   }
   const layer:SingularLayer={role:'residual',dimension:1,degree:original.degree,equations:original.forms.map(equation)};
   const scheme:SingularScheme={layers:[layer],divisors:[],quotient:system.map(e=>({...e,...(frame&&{frame})}))};
+  if(graph){
+    layer.support=graph.support?.map(equation)??layer.equations;
+    layer.supportDegree=graph.degree;
+    layer.smoothSupport=true;
+    layer.multiplicity=graph.multiplicity;
+    return scheme;
+  }
   type Presentation=ReturnType<typeof present>;
+  // A rational primary decomposition in five variables descends through
+  // Q[t] -> K only after selecting an irreducible equation for t. A
+  // square-free isolating certificate may still contain other factors.
+  function refine(){
+    const selected=rationalOrbits(u.scale(base,u.divide(u.one,base.at(-1)!)),
+      cost=>r.spend(cost),100000)?.find(p=>field.zero(p));
+    if(!selected)return;
+    if(selected.length!==base.length)throw new Restrict(selected);
+    // A power of a complete intersection over K is not a power in
+    // Q[x,y,z,w,t] after adjoining the unpowered modulus. Strip only
+    // derivatives with proven nilpotence to find its minimal primes.
+    const extra:P[]=[];
+    for(const f of original.forms)for(const j of axes){
+      const p=r.divide(r.derivative(f,j),original.all).r;
+      if(p.size&&nilpotent(p))extra.push(p);
+    }
+    const probe=extra.length?present([...original.forms,...extra]):original;
+    const parts=primaryDecomposition(r,probe.all,{extended:true});
+    if(!parts.complete||!parts.components.length)return;
+    const layers:SingularLayer[]=[],ideals:P[][]=[];
+    const project=(rows:string[])=>describe(certifiedBasis(r,rows.map(s=>r.parse(s))).basis);
+    if(parts.components.some(p=>p.embedded||p.dimension!==2))return;
+    const supports=parts.components.map(p=>project(p.radicalBasis));
+    for(const [i,part] of parts.components.entries()){
+      const support=supports[i];
+      let component=probe===original?project(part.basis):original;
+      // Recover the full thickening from the untouched ideal. A
+      // finite free projection excludes embedded primes. The radical
+      // is the corresponding prime of the probe because saturation
+      // by every other prime removes exactly those components.
+      if(probe!==original){
+        for(const other of supports)if(other!==support)component=present(component.forms,other.forms);
+        if(component.forms.length!==2&&!admitsProjection(r,component.forms,component,modulus))return;
+      }
+      const multiplicity=probe===original?part.genericLength:component.degree/support.degree;
+      if(component.dimension!==1||support.dimension!==1||!subset(original.all,component.all)||
+        !subset(component.all,support.all)||!Number.isSafeInteger(multiplicity)||multiplicity<1||
+        component.degree!==support.degree*multiplicity)return;
+      const smoothSupport=support.degree===1||present(singularLocus(r,support.forms)).dimension===-1;
+      ideals.push(component.all);
+      layers.push({role:'residual',dimension:1,degree:component.degree,equations:component.forms.map(equation),
+        support:support.forms.map(equation),supportDegree:support.degree,smoothSupport,multiplicity});
+    }
+    if(layers.reduce((s,p)=>s+p.degree,0)!==original.degree)return;
+    const recovered=ideals.reduce((a,b)=>intersectIdeals(r,a,b));
+    if(subset(recovered,original.all))return {layers,divisors:[],quotient:scheme.quotient};
+  }
+  function incomplete(warning:string){
+    scheme.warning=warning;
+    try{return r.optional(1024,refine)??scheme;}
+    catch(error){
+      if(error instanceof Restrict)throw error;
+      return scheme;
+    }
+  }
   function sameSupport(a:Presentation,bound=original.degree){
     return subset(original.forms,a.all)&&(a.forms.every(p=>nilpotent(p,bound))||
       present(original.forms,a.forms).dimension===-1);
@@ -182,14 +250,13 @@ function projected(r:Ring,field:CoefficientField,base:u.Poly,system:Equation[],f
       // A smooth connected support and an unmixed thickening prove
       // primariness. Keep weaker conclusions explicitly separate.
       if(!layer.smoothSupport||current!==original&&original.forms.length!==2&&!admitsProjection(r,original.forms,original,modulus))
-        scheme.warning='数域分量的主分解尚未完全认证';
+        return incomplete('数域分量的主分解尚未完全认证');
       return scheme;
     }
     if(next.dimension!==1||next.degree>=current.degree)break;
     current=next;
   }
-  scheme.warning='数域奇异分量的约化支撑尚未认证';
-  return scheme;
+  return incomplete('数域奇异分量的约化支撑尚未认证');
 }
 
 export function fieldScheme(system:Equation[],frame:Equation['frame']){

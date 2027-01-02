@@ -93,7 +93,7 @@ function propose(lo:Q,hi:Q,spend:Spend){
 // Recover exactly what the renderer receives, including subnormals.
 // Formatting a double to a shortest decimal would hide its displacement.
 const view=new DataView(new ArrayBuffer(8));
-function binary(t:number):Q{
+export function binaryWindowCoordinate(t:number):Q{
   if(!t)return zero;
   view.setFloat64(0,Math.abs(t));
   const word=view.getBigUint64(0),e=word>>52n;
@@ -140,7 +140,7 @@ function contacts(rows:Axis[],constant:Q,flip:boolean,r:Q,radius:number,spend:Sp
       if(root&&compare(difference(root.interval[1],root.interval[0]),times(abs(x),[1n,1n<<40n]))>0n)return;
       const t=end?(x[0]<0n?-radius:radius):numeric(encode(times(x,r)));
       if((!end&&Math.abs(t)>=radius)||(!t&&x[0])||points.includes(t))return;
-      const actual=divide(binary(t),r);
+      const actual=divide(binaryWindowCoordinate(t),r);
       if(compare(abs(difference(actual,x)),times(abs(x),[1n,1n<<36n]))>0n)return;
       if(root||compare(actual,x)){
         const cost=(p.length-1)*Math.max(bits(actual[0]),bits(actual[1]));

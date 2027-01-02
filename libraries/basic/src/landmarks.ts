@@ -1,3 +1,4 @@
+import {centerResult} from './projective/quartic-polarity.ts';
 import {dd,solveDD} from '@projective3d/library';
 import {pointPreview} from './numeric-construction.ts';
 import {add as offset,sub,dot,cross,unit,norm,trusted,NumericCheck,scaleOf,uncertain} from './numeric-vector.ts';
@@ -25,6 +26,7 @@ export function landmarkTools(library:LibraryImport):ExtensionTool[]{
         const args=d.parameters.scalars??[];
         if(index?args.length!==1||!['1','2'].includes(args[0]):args.length!==0)
           return {status:'invalid',reason:'请用 1 或 2 指定分支'};
+        if(id==='ConicCenter'&&values[0].ellipticQuartic&&!values[0].approximate)return centerResult(kernel,values[0]);
         if(values.some(v=>v.approximate)&&values.every(trusted)){
           if(id==='QuadricCenter'&&values[0].previewQuadric){
             if(d.parameters.precisionMode==='dd'){

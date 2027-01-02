@@ -1,9 +1,13 @@
 import {unitOrbits} from './cyclotomic.ts';
 import {intersectIdeals} from './ag-closure.ts';
+import {validRingPolynomial} from './ag-basis.ts';
 import {factorForm} from './form-factors.ts';
 import {closedForms} from './form-factors-log.ts';
 import {gradientPencil,orbitNorm,orbitProduct} from './form-factors-orbit-norm.ts';
-import {multiplicityLayers,orbitProjectors} from './form-factors-orbits.ts';
+import {multiplicityLayers,orbitProjectors,sparsePoint} from './form-factors-orbits.ts';
+import {sectionProjectors} from './form-factors-section.ts';
+import {conicPencil,powerPencil,primitiveLinear} from './form-factors-power-pencil.ts';
+import {shear} from './form-factors-shear.ts';
 import {residueField} from './form-factors-residue.ts';
 import {rationalOrbits} from './selected-factor.ts';
 import {constant,oversizedCoefficient,type Ring} from './ideal.ts';
@@ -21,7 +25,9 @@ const degreeLimit=64;
 function translate(r:Ring,p:P,base:Q[]){
   if(!base.some(q=>q[0]))return p;
   const powers=base.map((q,i)=>[r.scalar(),r.sum(r.variable(i),r.scalar(q))]);
-  let result:P=new Map();
+  // Binary summation avoids copying the entire growing polynomial once
+  // per input term when shifting a dense homogeneous component.
+  const levels:(P|undefined)[]=[];
   for(const {powers:h,value} of p.values()){
     let term=r.scalar(value);
     for(const [i,k] of h.entries())if(k){
@@ -29,9 +35,21 @@ function translate(r:Ring,p:P,base:Q[]){
       while(row.length<=k)row.push(r.mul(row.at(-1)!,row[1]));
       term=r.mul(term,row[k]);
     }
-    result=r.sum(result,term);
+    let k=0;
+    while(levels[k]){
+      term=r.sum(levels[k]!,term);
+      levels[k++]=undefined;
+    }
+    levels[k]=term;
   }
+  let result:P=new Map();
+  for(const row of levels.reverse())if(row)result=r.sum(result,row);
   return result;
+}
+
+function sparseBase(r:Ring,p:P){
+  if(p.has(r.names.map(()=>0).join()))return r.names.map(()=>zero);
+  return sparsePoint(r,p).map((k):Q=>[BigInt(k),1n]);
 }
 function layers(p:P,n:number){
   const rows=empty(n+1);
@@ -181,7 +199,7 @@ function cyclotomic(r:Ring,p:Poly){
   }
 }
 
-function moduli(r:Ring,p:Poly):Poly[]|undefined{
+function preferredModuli(r:Ring,p:Poly):Poly[]|undefined{
   const d=p.length-1;
   const roots=cyclotomic(r,p);
   if(roots)return roots;
@@ -240,6 +258,42 @@ function moduli(r:Ring,p:Poly):Poly[]|undefined{
   return fields;
 }
 
+function moduli(r:Ring,p:Poly):Poly[]|undefined{
+  const known=preferredModuli(r,p);
+  if(known)return known;
+  // A fixed set of images may all be bad, and the local partition
+  // algorithm may run out of random probes. The deterministic tail
+  // uses the same Mignotte bound and exact subset reconstruction.
+  const full=rationalOrbits(p,n=>r.spend(n),550000,true);
+  if(!full)throw new Error('一元残数的有理分解超过预算');
+  return full;
+}
+
+// Yun's characteristic-zero decomposition in the primitive parameter
+// preserves the multiplicities even for a nonprimitive initial step.
+function parameters(r:Ring,f:Poly){
+  const d=f.length-1,fields:{modulus:Poly;multiplicity:number}[]=[];
+  if(!f[0][0]||f.some(oversizedCoefficient))return;
+  r.spend(2*d*d);
+  let repeated=common(f,f.slice(1).map((q,i)=>times(q,[BigInt(i+1),1n])));
+  let g=quotient(f,repeated);
+  for(let m=1;g.length>1;m++){
+    r.spend(3*g.length*repeated.length);
+    if(repeated.some(oversizedCoefficient)||g.some(oversizedCoefficient))return;
+    const next=common(g,repeated),layer=quotient(g,next);
+    repeated=quotient(repeated,next);g=next;
+    if(layer.length===1)continue;
+    if(layer.some(oversizedCoefficient))return;
+    const parts=moduli(r,layer);
+    if(!parts)return;
+    for(const modulus of parts){
+      if(!modulus[0][0]||modulus.some(oversizedCoefficient))return;
+      fields.push({modulus,multiplicity:m});
+    }
+  }
+  return fields;
+}
+
 // A support on one affine lattice line has the form M B^d g(A/B).
 // Split off the coordinate monomial M. A and B have disjoint support
 // and their exponent difference is primitive, hence extends to a basis
@@ -276,57 +330,111 @@ function lattice(r:Ring,p:P){
   const raw=Array<Q>(d+1).fill(zero);
   terms.forEach(({value},i)=>{raw[positions[i]-lo]=value;});
   const scalar=raw[d],f=scale(raw,divide(one,scalar));
-  if(f.some(oversizedCoefficient))return;
-  // Yun's characteristic-zero decomposition in the primitive parameter
-  // preserves the multiplicities even for a nonprimitive initial step.
-  r.spend(2*d*d);
-  let repeated=common(f,f.slice(1).map((q,i)=>times(q,[BigInt(i+1),1n])));
-  let g=quotient(f,repeated);
-  for(let m=1;g.length>1;m++){
-    r.spend(3*g.length*repeated.length);
-    if(repeated.some(oversizedCoefficient)||g.some(oversizedCoefficient))return;
-    const next=common(g,repeated),layer=quotient(g,next);
-    repeated=quotient(repeated,next);g=next;
-    if(layer.length===1)continue;
-    if(layer.some(oversizedCoefficient))return;
-    const fields=moduli(r,layer);
-    if(!fields)return;
-    for(const modulus of fields){
-      if(!modulus[0][0]||modulus.some(oversizedCoefficient))return;
-      const n=modulus.length-1,coefficients=empty(n);
-      if(n===1)coefficients[0]=r.sum(a,r.scale(b,modulus[0]));
-      else {coefficients[0]=a;coefficients[1]=r.scale(b,negate(one));}
-      const row=orbitNorm(r,coefficients,modulus);
-      factors.push({modulus,coefficients,row,multiplicity:m});
-    }
+  const fields=parameters(r,f);
+  if(!fields)return;
+  for(const {modulus,multiplicity} of fields){
+    const n=modulus.length-1,coefficients=empty(n);
+    if(n===1)coefficients[0]=r.sum(a,r.scale(b,modulus[0]));
+    else {coefficients[0]=a;coefficients[1]=r.scale(b,negate(one));}
+    const row=orbitNorm(r,coefficients,modulus);
+    factors.push({modulus,coefficients,row,multiplicity});
   }
   return {scalar,factors};
 }
 
-function squareFree(r:Ring,f:P){
-  const d=degree(f),projection=orbitProjectors(r,f,d,()=>closedForms(r,f));
+function squareFree(r:Ring,f:P,plane=false){
+  const d=degree(f);
+  // Small supports are cheaper in the sparse global kernel. Reserve
+  // enough of the shared meter to try that path on a bad section.
+  if(d>=4&&d*f.size>=120){
+    // Exhaust the original traversal first: changing a successful
+    // section could permute tied branches. Retry a failed line search
+    // only for small plane projections and leave fuel for the fallback.
+    // Multiplying one full orbit by its scalar and subtracting the
+    // input costs four traversals and two scalar/empty-row charges.
+    const verify=4*(f.size+1)+2;
+    const pencil=conicPencil(r,f,d,verify);
+    let retry=false;
+    for(const extended of [false,true]){
+      if(extended&&!retry)break;
+      try{
+        const result=r.optional(pencil?verify:extended?65000:105000,()=>{
+          const base=sparseBase(r,f),shifted=translate(r,f,base);
+          retry=plane&&d<=12;
+          const section=sectionProjectors(r,shifted,d,extended,pencil?pencil.f.length-1:1,
+            shifted===f?pencil:undefined);
+          if(!section)return;
+          retry=false;
+          if(section==='irreducible')return irreducible(f);
+          return reconstruct(r,f,d,base,section.polynomial,section.projectors,section.lift,section.degrees,
+            plane?section.planeLift:undefined);
+        });
+        if(result)return result;
+      }catch(error){
+        if(!(error instanceof PolynomialBudgetError)&&(!(error instanceof Error)||error.constructor!==Error))throw error;
+      }
+    }
+  }
+  const projection=orbitProjectors(r,f,d,()=>closedForms(r,f));
   if(!projection)return;
-  const {base,polynomial,projectors,forms}=projection,s=forms.length;
-  if(s===1)return {scalar:one,factors:[{row:f,modulus:[zero,one],coefficients:[f],multiplicity:1}]};
-  const fields=moduli(r,polynomial);
-  if(!fields)throw new Error('分离残数的有理因子尚未认证');
-  if(fields.reduce((n,h)=>n+h.length-1,0)!==s)throw new Error('分离残数的总次数不符');
-  // Each of the other s-n absolute factors has degree at least one.
-  // Thus the n conjugates have individual degree at most (d-s+n)/n.
-  const depth=Math.max(...fields.map(h=>1+Math.floor((d-s)/(h.length-1))));
-  const translated=translatedLayers(r,f,base,depth),scalar=translated[0].values().next().value!.value;
-  const euler=forms.map(row=>{
+  const {base,polynomial,projectors,forms}=projection;
+  if(forms.length===1)return irreducible(f);
+  return reconstruct(r,f,d,base,polynomial,projectors,depth=>forms.map(row=>{
     const result=empty(depth+1);
     for(const [i,g] of row.entries())if(g.size){
       const x=r.variable(i),parts=translatedLayers(r,g,base,depth-1);
       for(let k=0;k<depth;k++)if(parts[k].size)result[k+1]=r.sum(result[k+1],r.mul(x,parts[k]));
     }
     return result;
+  }));
+}
+
+function irreducible(f:P){
+  return {scalar:one,factors:[{row:f,modulus:[zero,one],coefficients:[f],multiplicity:1}]};
+}
+
+function reconstruct(r:Ring,f:P,d:number,base:Q[],polynomial:Poly,projectors:Poly[],
+  lift:(depth:number)=>P[][],degrees?:Poly,planeLift?:(fields:Poly[],limits:number[])=>P[]|undefined){
+  const s=projectors.length;
+  const fields=moduli(r,polynomial);
+  if(!fields)throw new Error('分离残数的有理因子尚未认证');
+  if(fields.reduce((n,h)=>n+h.length-1,0)!==s)throw new Error('分离残数的总次数不符');
+  // Each of the other s-n absolute factors has degree at least one.
+  // Thus the n conjugates have individual degree at most (d-s+n)/n.
+  const limits=fields.map(h=>{
+    const max=1+Math.floor((d-s)/(h.length-1));
+    if(!degrees)return max;
+    const part=divRem(degrees,h).r;
+    if(part.length!==1||part[0][1]!==1n||part[0][0]<1n||part[0][0]>BigInt(max))
+      throw new Error('截面残数未给出有效的因子次数');
+    return Number(part[0][0]);
   });
+  const depth=Math.max(...limits);
+  if(degrees&&fields.reduce((sum,h,i)=>sum+(h.length-1)*limits[i],0)!==d)
+    throw new Error('截面残数总次数不一致');
+  const translated=translatedLayers(r,f,base,depth),scalar=translated[0].values().next().value!.value;
+  // Same square-free line, same logarithmic rank upper bound, same
+  // ordered linear moduli. Only the reconstruction method changes.
+  if(planeLift&&degrees&&fields.every(q=>q.length===2)){
+    try{
+      const rows=r.optional(12000,()=>planeLift(fields,limits));
+      if(rows&&rows.length===s){
+        const factors=rows.map((p,i)=>{
+          const row=translate(r,p,base.map(negate));
+          if(degree(row)!==limits[i])throw new Error('投影提升次数不一致');
+          return {row,modulus:fields[i],coefficients:[row],multiplicity:1};
+        });
+        return {scalar,factors};
+      }
+    }catch(error){
+      if(!(error instanceof PolynomialBudgetError)&&(!(error instanceof Error)||error.constructor!==Error))throw error;
+    }
+  }
+  const euler=lift(depth);
   const factors:Orbit[]=[];
   let check=r.scalar(scalar),count=0;
-  for(const modulus of fields){
-    const n=modulus.length-1,limit=1+Math.floor((d-s)/n);
+  for(const [index,modulus] of fields.entries()){
+    const n=modulus.length-1,limit=limits[index];
     count+=n;
     const b=Array.from({length:limit+1},()=>empty(n));
     projectors.forEach((q,i)=>{
@@ -345,7 +453,8 @@ function squareFree(r:Ring,f:P){
       for(let j=1;j<=k;j++){
         const v=b[j].slice();
         if(j<k&&translated[j].size)v[0]=r.sub(v[0],r.scale(translated[j],[BigInt(k-j),1n]));
-        const part=orbitProduct(r,h[k-j],v,modulus);
+        // H_0 is the multiplicative identity in every residue field.
+        const part=j===k?v:orbitProduct(r,h[k-j],v,modulus);
         part.forEach((p,i)=>{if(p.size)layer[i]=r.sum(layer[i],p);});
       }
       const scale=divide(one,times([BigInt(k),1n],scalar));
@@ -353,7 +462,8 @@ function squareFree(r:Ring,f:P){
     }
     const coefficients=h[0].map((_,i)=>translate(r,h.reduce<P>((p,q)=>r.sum(p,q[i]),new Map()),base.map(negate)));
     const row=orbitNorm(r,coefficients,modulus);
-    if(degree(row)!==n*Math.max(...coefficients.map(degree)))throw new Error('共轭因子次数不一致');
+    if(degree(row)<1||degree(row)!==n*Math.max(...coefficients.map(degree))||
+      degrees&&degree(row)!==n*limit)throw new Error('共轭因子次数不一致');
     factors.push({row,modulus,coefficients,multiplicity:1});
     check=r.mul(check,row);
   }
@@ -367,12 +477,16 @@ function squareFree(r:Ring,f:P){
 // If F=F(0) H^m and H(0)=1, m F E(H)=E(F) H determines each
 // homogeneous layer of H. No polynomial division or extraction of
 // rational m-th roots of the scalar is necessary.
-function purePower(r:Ring,p:P,d:number,m:number){
-  const source=layers(p,d),scalar=source[0].values().next().value?.value;
-  if(!scalar||d%m)return;
+function powerRoot(r:Ring,source:P[],m:number){
+  const scalar=source[0].values().next().value?.value;
+  if(!scalar)return;
   const h=[r.scalar()];
   let row=h[0];
-  for(let k=1;k<=d/m;k++){
+  for(let k=1;k<source.length;k++){
+    if(m===1){
+      row=r.sum(row,r.scale(source[k],divide(one,scalar)));
+      continue;
+    }
     let sum:P=new Map();
     for(let i=1;i<=k;i++){
       const c=i-m*(k-i);
@@ -385,51 +499,72 @@ function purePower(r:Ring,p:P,d:number,m:number){
   }
   return {scalar,layers:[{row,m}]};
 }
+// All factors have nonzero constant terms in the translated chart.
+// For F=G*Q the identity g_0 q_k=f_k-sum_{i>0} g_i q_{k-i}
+// determines the quotient through order n without a dense division.
+// These are exactly the orders needed by the Euler recurrence for
+// an m-th root of degree n. The untruncated product is checked below.
+function lastLayer(r:Ring,p:P,n:number,m:number,others:{row:P;m:number}[]){
+  r.spend(p.size+n);
+  const parts=layers(p,n);
+  for(const {row,m:count} of others){
+    const g=layers(row,n),c=g[0].values().next().value?.value;
+    if(!c)return;
+    const rec=divide(one,c);
+    for(let j=0;j<count;j++)for(let k=0;k<=n;k++){
+      r.spend(k+1);
+      let h=parts[k];
+      for(let i=1;i<=k;i++)if(g[i].size&&parts[k-i].size)
+        h=r.sub(h,r.mul(g[i],parts[k-i]));
+      parts[k]=r.scale(h,rec);
+    }
+  }
+  return powerRoot(r,parts,m)?.layers[0].row;
+}
+
 function repeated(r:Ring,p:P){
   const d=degree(p);
   if(d<2)return;
-  const base=r.names.map(()=>zero);
-  if(!p.has(r.names.map(()=>0).join())){
-    // A sparse shift keeps homogeneous inputs away from the vertex.
-    const term=[...p.values()].sort((a,b)=>a.powers.filter(Boolean).length-b.powers.filter(Boolean).length)[0];
-    term.powers.forEach((k,i)=>{if(k)base[i]=one;});
-  }
+  const base=sparseBase(r,p);
   const q=translate(r,p,base);
   if(!q.has(r.names.map(()=>0).join()))return;
-  const data=multiplicityLayers(r,q,d);
-  if(!data)return;
-  const split=data.power?purePower(r,q,d,data.power):data;
-  if(!split?.layers)return;
-  let scalar=split.scalar,check=r.scalar(scalar);
-  const rows=split.layers.map(({row,m})=>({row:translate(r,row,base.map(negate)),m}));
-  for(const {row,m} of rows)for(let i=0;i<m;i++)check=r.mul(check,row);
-  if(r.sub(check,p).size)return;
-  const factors:Orbit[]=[];
-  for(const {row,m} of rows){
-    const part=squareFree(r,row);
-    if(!part)return;
-    for(let i=0;i<m;i++)scalar=times(scalar,part.scalar);
-    for(const factor of part.factors)factors.push({...factor,multiplicity:m});
+  for(const data of multiplicityLayers(r,q,d,(n,m,others)=>lastLayer(r,q,n,m,others))){
+    if(data.power!==undefined&&d%data.power)continue;
+    const split=data.power!==undefined?powerRoot(r,layers(q,d/data.power),data.power):data;
+    if(!split)continue;
+    let scalar=split.scalar,check=r.scalar(scalar);
+    const rows=split.layers.map(({row,m})=>({row:translate(r,row,base.map(negate)),m}));
+    for(const {row,m} of rows)for(let i=0;i<m;i++)check=r.mul(check,row);
+    if(r.sub(check,p).size)continue;
+    const factors:Orbit[]=[];
+    for(const {row,m} of rows){
+      const part=squareFree(r,row);
+      if(!part)return;
+      for(let i=0;i<m;i++)scalar=times(scalar,part.scalar);
+      for(const factor of part.factors)factors.push({...factor,multiplicity:m});
+    }
+    return {scalar,factors};
   }
-  return {scalar,factors};
 }
 
 // For D=partial_i F the generator of (F) intersect (D) is lcm(F,D).
 // Dividing by D retains exactly one copy of each factor involving x_i.
 // The chosen axis may miss entire factors. Only strip verified divisors
 // and recurse on the remaining polynomial with strictly smaller degree.
-function decompose(r:Ring,p:P):{scalar:Q;factors:Orbit[]}{
+function decompose(r:Ring,p:P,plane=false):{scalar:Q;factors:Orbit[]}{
   const sparse=lattice(r,p);
   if(sparse)return sparse;
-  const reduced=gradientPencil(r,p);
+  if(primitiveLinear(r,[p]))return irreducible(p);
+  const reduced=gradientPencil(r,p)??shear(r,p,degree(p));
   if(reduced){
     const {scalar,factors}=decompose(r,reduced.source);
-    return {scalar,factors:factors.map(({coefficients,modulus,multiplicity})=>{
-      const lifted=coefficients.map(reduced.lift);
-      return {row:orbitNorm(r,lifted,modulus),modulus,coefficients:lifted,multiplicity};
+    return {scalar,factors:factors.map(({row,coefficients,modulus,multiplicity})=>{
+      // The rational inverse substitution commutes with the norm.
+      // Lifting the product directly avoids a second norm computation.
+      return {row:reduced.lift(row),modulus,coefficients:coefficients.map(reduced.lift),multiplicity};
     })};
   }
-  const direct=repeated(r,p)??squareFree(r,p);
+  const direct=powerPencil(r,p,degree(p),parameters,q=>translate(r,q,sparseBase(r,q)))??repeated(r,p)??squareFree(r,p,plane);
   if(direct)return direct;
   const derivatives=r.names.map((_,i)=>r.derivative(p,i)).filter(q=>q.size).sort((a,b)=>a.size-b.size);
   for(const derivative of derivatives){
@@ -457,16 +592,24 @@ function decompose(r:Ring,p:P):{scalar:Q;factors:Orbit[]}{
 }
 
 export function absoluteFactors(r:Ring,p:P):Result{
+  return checkedFactors(r,p,false);
+}
+
+export function projectedAbsoluteFactors(r:Ring,p:P):Result{
+  return checkedFactors(r,p,r.names.length===2);
+}
+
+function checkedFactors(r:Ring,p:P,plane:boolean):Result{
   try{
-    if(p.size>1200||constant(p)||degree(p)>degreeLimit)throw new Error('绝对分解需要预算内的非常数多项式');
-    for(const [key,{powers,value}] of p){
-      if(powers.length!==r.names.length||powers.some(k=>!Number.isInteger(k)||k<0)||powers.join()!==key||
-          !value[0]||value[1]<=0n||oversizedCoefficient(value))throw new Error('绝对分解的输入项无效或超出预算');
-    }
-    const result=decompose(r,p);
+    // A ring constructed before withRingBudget must join this request.
+    r=r.fork(r.names);
+    if(!validRingPolynomial(r,p,degreeLimit)||constant(p))
+      throw new Error('绝对分解需要预算内的有效非常数多项式');
+    const result=decompose(r,p,plane);
     let check=r.scalar(result.scalar);
     for(const {row,multiplicity,modulus,coefficients} of result.factors){
-      if(coefficients.length!==modulus.length-1||degree(row)!==coefficients.length*Math.max(...coefficients.map(degree)))
+      if(!Number.isSafeInteger(multiplicity)||multiplicity<1||degree(row)<1||
+          coefficients.length!==modulus.length-1||degree(row)!==coefficients.length*Math.max(...coefficients.map(degree)))
         throw new Error('共轭因子次数不一致');
       for(let k=0;k<multiplicity;k++)check=r.mul(check,row);
     }

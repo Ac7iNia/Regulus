@@ -24,14 +24,18 @@ import { DependencyGraph } from '@projective3d/graph';
 import {sameSource} from './parameter-updates.ts';
 import {compareRanges} from './range-edit.ts';
 import { ConstructionRegistry } from '@projective3d/library';
-const rayCache=new WeakMap<Equation,DisplayMap['polynomial']>();
+const rayCache=new WeakMap<ReturnType<typeof previewField>,DisplayMap['polynomial']>();
 function rayTerms(e?:Equation){
   if(!e)return;
-  if(!rayCache.has(e)){
-    try{rayCache.set(e,previewField(e).terms.map(t=>({powers:t.powers,c:t.coefficient})));}
-    catch{rayCache.set(e,undefined);}
-  }
-  return rayCache.get(e);
+  try{
+    // The equation can be edited in place. Cache only after previewField
+    // has checked the ordered frame and all materialized coefficients.
+    const field=previewField(e);
+    if(!rayCache.has(field))rayCache.set(field,Object.freeze(field.terms.map(t=>Object.freeze({
+      powers:t.powers,c:t.coefficient,...t.rational&&{rational:t.rational}
+    }))));
+    return rayCache.get(field);
+  }catch{return;}
 }
 function curveFields(equations?:readonly Equation[]):DisplayMap['curveFields']{
   if(equations?.length!==2||equations.some(e=>e.terms.length>512))return;
@@ -809,9 +813,12 @@ function displayBatch(revision:number,definitions:readonly ConstructionDefinitio
   const circles:NonNullable<DisplaySnapshot['circles']>[number][]=[];
   const maps:NonNullable<DisplaySnapshot['maps']>[number][]=[];
   const samplerHints:DisplayMap[]=[];
-  for (const definition of definitions) {
-    if(definition.internal)continue;
-    const raw = results.get(definition.id);
+  for (const source of definitions) {
+    if(source.internal)continue;
+    const raw = results.get(source.id);
+    // A specialized pencil may collapse its polar surface to a plane or line.
+    // Preserve the definition and render the actual certified carrier.
+    const definition=raw?.status==='valid'&&raw.value.reducedQuarticLocus?{...source,kind:raw.value.kind}:source;
     // A curve with only isolated real fibers has no ordinary stroke.
     // Keep its points in the same clipping, selection and label path.
     const result=raw?.status==='valid'&&!raw.display&&raw.sampledMap?.isolated?.length?{...raw,display:[]}:raw;

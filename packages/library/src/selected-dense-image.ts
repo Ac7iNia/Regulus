@@ -5,7 +5,6 @@ import {residueField} from './form-factors-residue.ts';
 
 const bits=192n,unit=1n<<bits;
 const magnitude=(x:bigint)=>x<0n?-x:x;
-const size=11;
 function eligible(f:Poly,g:Poly){
   const n=f.length-1,m=g.length-1;
   return n<=64&&m>=2&&n*m>mathLimits.extendedJoinedDegreeLimit&&n%m===0;
@@ -16,6 +15,9 @@ function eligible(f:Poly,g:Poly){
 // equation g, so it is integral and reduces to an F_p-root of g.
 export function incompatibleImage(f:Poly,g:Poly){
   if(!eligible(f,g))return false;
+  return obstructsFullImage(f,g);
+}
+export function obstructsFullImage(f:Poly,g:Poly){
   for(const p of [2,3,5,7,11,13,17,19,23,29,31,37]){
     const {residue}=residueField(p,{left:0});
     function root(poly:Poly,simple:boolean){
@@ -49,6 +51,18 @@ export function denseImageProposal(f:Poly,g:Poly,main:Interval,child:Interval){
   const values=[unit];
   for(let i=1;i<8;i++)values.push(values[i-1]*x/unit);
   for(let i=0;i<3;i++)values.push(values[i]*y/unit);
+  const row=relationRow(values,768);
+  if(!row)return;
+  const p=trim(row.slice(0,8).map(v=>[v,1n]));
+  const q=trim(row.slice(8).map(v=>[-v,1n]));
+  return p.length&&q.length?{p,q}:undefined;
+}
+
+// A relation is only a bounded proposal. The caller supplies either the
+// original rational-function columns or a trace-centered subfield basis.
+export function relationRow(values:bigint[],steps:number){
+  const size=values.length;
+  if(size<2||size>20||!values.at(-1))return;
   const norms=Array<bigint>(size);
   for(let i=size-1,s=0n;i>=0;i--){
     s+=values[i]*values[i];
@@ -78,14 +92,12 @@ export function denseImageProposal(f:Poly,g:Poly,main:Interval,child:Interval){
   }
   for(let i=1;i<size;i++)for(let j=i-1;j>=0;j--)if(!reduce(i,j))return;
   const weights=values.map((_,i)=>6n**BigInt(i)*5n**BigInt(size-1-i));
-  for(let step=0;step<768;step++){
+  for(let step=0;step<steps;step++){
     const index=values.findIndex(v=>magnitude(v)<1n<<48n);
     if(index!==-1){
       const row=rows[index];
       if(row.some(v=>magnitude(v)>=1n<<15n))return;
-      const p=trim(row.slice(0,8).map(v=>[v,1n]));
-      const q=trim(row.slice(8).map(v=>[-v,1n]));
-      return p.length&&q.length?{p,q}:undefined;
+      return row;
     }
     // Interchange neighboring rows, then rotate the affected columns
     // to restore lower triangular form. All controls use integer scales.

@@ -1,7 +1,8 @@
 import type {Shading,StrokeStyle,WireStyle,PlaneStyle,NumericMode,OdeSolverMode} from './construction';
 import type {DisplayClipping} from './displayClip.ts';
 export * from './displayClip.ts';
-export {matrixInteger} from './matrixInteger.ts';
+export {matrixInteger,matrixQuotients} from './matrixInteger.ts';
+export {displayRational,displayRayLimits,needsRaySource} from './displayRational.ts';
 export {supportsSphereSpace} from './sphereVisibility.ts';
 export * from './planeLocalFrame.ts';
 export * from './planeTypography.ts';
@@ -138,7 +139,12 @@ export interface DisplayMap extends DisplayOverlay,DisplaySurfaceStyle {
   /** World-space residuals for local stroke picking only, never construction input. */
   readonly curveFields?:readonly [NonNullable<DisplayMap['polynomial']>,NonNullable<DisplayMap['polynomial']>];
   readonly rayLayers?:import('./construction').DisplayRayLayers;
-  readonly samplingRadius?:number;readonly occlude?:boolean;readonly polynomial?:readonly {powers:readonly number[];c:number}[]; readonly cut?:import('./construction').CutPlane;readonly size?:number;readonly bounds?:number;readonly id:string;readonly ownerId?:string;readonly kind:'curve'|'surface';readonly vertices:readonly number[]|Float32Array|Float64Array;readonly normals:readonly number[]|Float32Array;readonly indices:readonly number[]|Uint32Array;readonly color:string;readonly wireframe?:boolean}
+  readonly samplingRadius?:number;readonly occlude?:boolean;readonly polynomial?:readonly {powers:readonly number[];c:number;
+    /** Preview only. All rows of a conditioned field travel together. */
+    readonly rational?:{readonly value:string;readonly powers:readonly number[];readonly source?:string;
+      /** First row only. Absolute coefficient error <= 2^-errorBits for a selected real embedding. */
+      readonly errorBits?:number}
+  }[]; readonly cut?:import('./construction').CutPlane;readonly size?:number;readonly bounds?:number;readonly id:string;readonly ownerId?:string;readonly kind:'curve'|'surface';readonly vertices:readonly number[]|Float32Array|Float64Array;readonly normals:readonly number[]|Float32Array;readonly indices:readonly number[]|Uint32Array;readonly color:string;readonly wireframe?:boolean}
 
 /** A disposable view snapshot, separate from definitions, kernel values and DAG. */
 /** Auxiliary projections retain the identity of their mathematical source. */

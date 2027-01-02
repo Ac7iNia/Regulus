@@ -1,3 +1,5 @@
+import {tangent} from '../projective/quartic-contact.ts';
+import {pencil} from '../projective/quartics-pencil.ts';
 import {metadataOnly} from '../descriptor-mode.ts';
 import {BASIC_IMPORT} from '../catalog.ts';
 import type {
@@ -42,6 +44,10 @@ function evaluate(operation:string,count:number):Evaluate{
   return (d,inputs,kernel)=>{
     const cubic=inputs[0].cubic;
     if(!cubic&&(operation==='Asymptote'||operation==='CubicIdealPoint'))return asymptote(d,inputs,kernel);
+    if(inputs[0].ellipticQuartic&&(operation==='Tangent'||operation==='OsculatingPlane')){
+      try{return output(kernel,tangent(pencil(kernel,inputs[0]),inputs[1].coordinates!,operation==='OsculatingPlane'));}
+      catch(e){if(e instanceof RangeError)return {status:'invalid',reason:e.message};throw e;}
+    }
     if(!cubic)return {status:'invalid',reason:'请选择扭三次曲线'};
     const args=d.parameters.scalars??[];
     if(args.length!==count)return {status:'invalid',reason:'数值参数数量不匹配'};
@@ -69,7 +75,7 @@ function evaluate(operation:string,count:number):Evaluate{
 
 function tool(id:string,label:string,kind:ObjectKind,inputs:ObjectKind[],description:string,
               fields?:string[],defaults?:string[],command=id,op=command):ExtensionTool{
-  return {library:CUBIC_IMPORT,group:'twistedCubic',id,label,command,kind,inputs,description,
+  return {library:CUBIC_IMPORT,group:id==='Asymptote'?'spaceCurve':'twistedCubic',id,label,command,kind,inputs,description,
     retryNumeric:!metadataOnly&&(id==='CubicIdealPoint'||id==='Asymptote')?numericDirection:undefined,
     fields,defaults,scalars:fields?.length,defaultRegion:kind==='plane'?'full':undefined,
     evaluate:metadataOnly?undefined:kind==='curve'?through(op):evaluate(op,fields?.length??0)};

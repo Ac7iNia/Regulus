@@ -3,7 +3,7 @@ import {commandRect,headerHeight,suggestionsPlacement} from './commandPlacement'
 import type {useCommandWindow} from './CommandWindow';
 import type {Desktop} from '@projective3d/document';
 import {hoverSelect} from './wheelSelect';
-import {algebraTitle,alongside,applyDrop,auxiliaryRect,changeWindow,closeWindow,dockSheet,dockSidebar,dropSeed,editorTypes,floatWindow,hasWindow,isSide,isWorkspaceView,openAuxiliaryWindow,panelNames,permanent,removeWindow,restoreWindow,syncWindows} from './windowLayout';
+import {algebraTitle,alongside,applyDrop,infinityRect,changeWindow,closeWindow,dockSheet,dockSidebar,dropSeed,editorTypes,floatWindow,hasWindow,isSide,isWorkspaceView,openAuxiliaryWindow,panelNames,permanent,removeWindow,restoreWindow,syncWindows} from './windowLayout';
 import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,type ReactNode,type PointerEvent,type KeyboardEvent} from 'react';
 import {Icon,windowIcon} from './Icon';
 import {defaultTreeRatio,initialAlgebra,treeRatio,type FloatingPane,planePlacement,arrangeEditors,toolBounds,sheetSpace,splitFraction,splitKey,type TileDirection,type TileSplit,type Arrangement} from './workspaceLayout';
@@ -174,7 +174,7 @@ export function Workspace({panes,objects,properties,children,tools,algebra:algeb
   const defaults:Record<string,WindowRect>={};
   const placement=(i:number)=>planePlacement(room,side,dock,i,!layout.view);
   if(layout.view&&!compact)defaults.view=layout.view;
-  sheets.forEach((sheet,i)=>{defaults[sheet.id]=sheet.rect??(sheet.id==='projective-ball'?auxiliaryRect(area,room):placement(i).rect);});
+  sheets.forEach((sheet,i)=>{defaults[sheet.id]=sheet.rect??(sheet.id==='projective-ball'?infinityRect(area,room):placement(i).rect);});
   if(algebra)defaults.algebra=layout.algebra??initialAlgebra(room,side,dock);
   if(showCommand&&commandLayout.floating&&!inTree){
     const legacyRect=commandRect({...frame,height:frame.height+headerHeight},commandLayout.rect);

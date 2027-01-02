@@ -1,7 +1,8 @@
 import {standardBoxes} from './ag-invariants.ts';
-import {univariate,type Ring} from './ideal.ts';
+import type {Ring} from './ideal.ts';
+import {smallSupport} from './local-mixed-trace.ts';
 import type {Polynomial as P} from './polynomial.ts';
-import {squareFree} from './research-interval.ts';
+import {echelon} from './trace-quotient.ts';
 
 // If the ideal is graded in the transverse variable W, the W^j block
 // is the slice modulo all leading coefficients through degree j. Long
@@ -28,20 +29,16 @@ export function transverseFiltration(r:Ring,full:P[],sliceLength:number,support:
   if(!Number.isFinite(top)||!levels.has(0))return;
   const steps=[...levels.keys()].filter(k=>k<=top).sort((a,b)=>a-b);
   if(steps.length<3)return;
-  const slice=r.basis([r.variable(2),...levels.get(0)!]);
+  // All rows of order zero are W-free, and every other head is divisible
+  // by W. Dividing a W-free element of I therefore uses only these rows.
+  const slice=[r.variable(2),...levels.get(0)!];
   if(standardBoxes(r,slice).degree!==BigInt(sliceLength))return;
-  // Adjoin only consequences on support, never to the original scheme.
-  // Square-free univariate equations make the support quotient reduced.
-  const cuts:P[]=[];
-  for(let axis=0;axis<2;axis++){
-    const p=slice.find(f=>[...f.values()].every(t=>t.powers.every((e,i)=>!e||i===axis)));
-    if(!p)return;
-    const row:P=new Map();
-    squareFree(univariate(p,axis)).forEach((q,k)=>r.append(row,r.names.map((_,i)=>i===axis?k:0),q));
-    cuts.push(row);
-  }
-  const reduced=r.basis([...cuts,...slice]);
-  if(standardBoxes(r,reduced).degree!==BigInt(support))return;
+  // One square-free consequence can reveal the other coordinate's
+  // eliminant. Length equal to the independently known support cardinality
+  // then proves that no nilpotents remain in the auxiliary quotient.
+  const compact=smallSupport(r,slice,echelon);
+  if(!compact||compact.length!==support)return;
+  const reduced=compact.basis;
   const rows:{basis:P[];size:number;weight:number}[]=[];
   let basis=slice,total=steps[1]*sliceLength;
   if(mixed){
@@ -54,13 +51,13 @@ export function transverseFiltration(r:Ring,full:P[],sliceLength:number,support:
       for(const {powers:[a,b,w],value} of p.values())r.append(q,[a,b,w+j-k],value);
       colon.push(q);
     }
-    const basis=r.basis(colon.sort((a,b)=>a.size-b.size)),size=length-total;
+    const basis=r.sparseBasisRing().basis(colon.sort((a,b)=>a.size-b.size)),size=length-total;
     if(size<=0||size>2048||standardBoxes(r,basis).degree!==BigInt(size))return;
     return {base:k,reduced,rows:[{basis,size,weight:1}]};
   }
   for(let i=1;i+1<steps.length;i++){
     const weight=steps[i+1]-steps[i];
-    basis=r.basis([...basis,...levels.get(steps[i])!]);
+    basis=r.sparseBasisRing().basis([...levels.get(steps[i])!,...basis]);
     const {degree,rank}=standardBoxes(r,basis);
     if(rank>0||degree>2048n)return;
     const size=Number(degree);

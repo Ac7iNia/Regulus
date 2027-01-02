@@ -1,6 +1,9 @@
 import type {Equation,ExactComplexInput as Z,HomogeneousInput} from '@projective3d/contracts';
 import {coefficient,fraction,Ring,times,univariate as poly} from '@projective3d/library';
 import {decodeFibre,liftResidues} from './fano-lift.ts';
+import {residueProjection,residueRoots,restrictProjection,type LengthBound,type Projection} from './fano-residue-quotient.ts';
+import {fanoChartLength} from './fano-local.ts';
+import {polarResidue} from './fano-polar-residue.ts';
 import type {SurfaceLine} from './classic-lines.ts';
 import {axes} from './singular-polynomial.ts';
 
@@ -54,10 +57,11 @@ function residue(system:Polynomial[],{P,mod,inverse}:Field){
 }
 
 // Each new row is either an original equation, a variable times an
-// already proved equation or a linear combination. We need only a short
-// list of consequences, not an entire Gröbner basis: a unit, or at
-// least n-1 independent affine equations on the current Schubert cell.
-function linearRelations(r:Ring,rows:Term[][],active:number[],d:number,{mod,inverse}:Field){
+// already proved equation or a linear combination. Stop when the
+// consequences give a unit, at least n-1 affine relations, or a small
+// finite spanning set for the quotient on this Schubert cell.
+function linearRelations(r:Ring,rows:Term[][],active:number[],d:number,K:Field):number[][]|Projection|LengthBound|undefined{
+  const {mod,inverse}=K;
   const n=active.length;
   const keys=[0],index=new Map([[0,0]]),ends=[1];
   const steps=active.map(j=>16**j);
@@ -73,7 +77,9 @@ function linearRelations(r:Ring,rows:Term[][],active:number[],d:number,{mod,inve
   }
   const shift=steps.map(step=>keys.slice(0,ends[cap-1]).map(k=>index.get(k+step)!));
   const pivots:Row[]=[],degrees:number[][]=ends.map(()=>[]);
-  let rank=0;
+  const missing=ends.map((end,j)=>end-(ends[j-1]??0));
+  let rank=0,closed=cap+1;
+  const sparse:number[][]=[];
   // At most binom(15,4)=1365 columns. Each subtraction contributes
   // <=65536² per entry, so delaying reduction stays exact in binary64.
   function insert(row:Row){
@@ -85,14 +91,30 @@ function linearRelations(r:Ring,rows:Term[][],active:number[],d:number,{mod,inve
       if(!pivot){
         const a=inverse(c);
         const base=row.slice(0,h+1);
-        for(let i=0;i<=h;i++)base[i]=mod(mod(base[i])*a);
+        const support:number[]=[];
+        for(let i=0;i<=h;i++){
+          base[i]=mod(mod(base[i])*a);
+          if(base[i]&&i<h)support.push(i);
+        }
+        if(3*support.length<h)sparse[h]=support;
         pivots[h]=base;
-        degrees[ends.findIndex(end=>h<end)].push(h);
+        const degree=ends.findIndex(end=>h<end);
+        degrees[degree].push(h);
+        if(!--missing[degree])closed=Math.min(closed,degree);
         if(h<=n)rank++;
         break;
       }
-      for(let j=0;j<h;j++)row[j]-=c*pivot[j];
-      work+=h;
+      const support=sparse[h];
+      if(support){
+        for(let j=0;j<support.length;j++){
+          const i=support[j];
+          row[i]-=c*pivot[i];
+        }
+        work+=support.length;
+      }else{
+        for(let j=0;j<h;j++)row[j]-=c*pivot[j];
+        work+=h;
+      }
     }
     r.spend(1+Math.ceil((work+row.length)/512));
   }
@@ -106,19 +128,37 @@ function linearRelations(r:Ring,rows:Term[][],active:number[],d:number,{mod,inve
     insert(row);
   }
   // Feed lower-degree consequences back before raising the degree.
+  let attempted=Infinity;
   for(let degree=0;degree<cap&&rank<n-1&&!pivots[0];){
+    // First process all rows in the closing degree. Their multiples
+    // often give a unit or an affine span without any matrix trials.
+    if(degree>closed){
+      const size=missing.slice(0,closed).reduce((s,x)=>s+x,0);
+      if(size<attempted&&size<=12){
+        attempted=size;
+        const quotient=residueProjection(r,pivots,active,shift,ends[closed-1],K);
+        if(quotient)return quotient;
+      }
+    }
     const h=degrees[degree].pop();
     if(h===undefined){degree++;continue;}
     const row=pivots[h];
     for(const ids of shift){
       const value=new Float64Array(ends[degree+1]);
-      for(let k=0;k<=h;k++)value[ids[k]]=row[k];
+      const support=sparse[h];
+      if(support){
+        for(const k of support)value[ids[k]]=row[k];
+        value[ids[h]]=1;
+      }else for(let k=0;k<=h;k++)value[ids[k]]=row[k];
       insert(value);
     }
     degree=0;
   }
   if(pivots[0])return [];
-  if(rank<n-1)return;
+  if(rank<n-1){
+    if(closed<=cap)return residueProjection(r,pivots,active,shift,ends[closed-1],K);
+    return;
+  }
   const map=axes.map(()=>[0,0]);
   for(let j=0;j<n;j++){
     const row=pivots[j+1],value=map[active[j]];
@@ -144,11 +184,44 @@ function gcd(a:number[],b:number[],{mod,inverse}:Field){
   return a;
 }
 
+function liftProjection(r:Ring,projection:Projection,rows:Term[][],full:()=>Polynomial[],K:Field){
+  const {monic,map,weights}=restrictProjection(r,projection,rows,K,(a,b)=>gcd(a,b,K));
+  const {mod,p,P}=K,n=monic.length-1;
+  if(!n)return [];
+  const system=full();
+  if(n===1){
+    const point=map.map(q=>q[0]??0);
+    if(!simple(rows,point,K))return;
+    const q=lift(point,system,K);
+    return q?[q]:liftResidues(r,system,P,[0,1],point.map(x=>[x]));
+  }
+  // The parameter must recover itself, so no two roots can represent
+  // the same point. Distinct cells are already disjoint in the special
+  // fibre. Check all roots, including those outside the prime field.
+  for(let i=0;i<n;i++)if(mod(weights.reduce((s,w,j)=>s+w*map[j][i],0))!==+(i===1))return;
+  const at=(row:number[],x:number)=>row.reduceRight((s,c)=>mod(s*x+c),0);
+  if(gcd(monic.slice(),trim(monic.slice(1).map((x,i)=>mod((i+1)*x))),K).length!==1)
+    return {points:residueRoots(r,monic,K).map(t=>map.map(q=>at(q,t))),bound:n};
+  r.spend(Math.ceil(p*n/128));
+  const points:Z[][]=[];
+  for(let t=0;t<p&&points.length<n;t++)if(!at(monic,t)){
+    const point=map.map(q=>at(q,t));
+    if(!simple(rows,point,K))return;
+    const value=lift(point,system,K);
+    if(!value)break;
+    points.push(value);
+  }
+  if(points.length===n)return points;
+  // Even a split residue fibre can be irreducible over Q. Restore the
+  // *whole* block on the open chart if direct rational lifting failed.
+  return liftResidues(r,system,P,monic,map,weights);
+}
+
 // On the certified affine line, the gcd of all restrictions describes
 // the entire geometric fibre. A factor without a residue-field root
 // cannot be discarded.
 function points(r:Ring,rows:Term[][],map:number[][],degree:number,system:Polynomial[],K:Field,
-    full:()=>Polynomial[]):Z[][]|undefined{
+    full:()=>Polynomial[]):Z[][]|LengthBound|undefined{
   const {p,P,mod,inverse}=K;
   const single=(point:number[])=>{
     if(!simple(rows,point,K))return;
@@ -175,7 +248,10 @@ function points(r:Ring,rows:Term[][],map:number[][],degree:number,system:Polynom
   // In the open cell, the affine consequences plus a square-free
   // gcd already imply full rank at every geometric point.
   if(common.length>2){
-    if(gcd(common.slice(),trim(common.slice(1).map((x,j)=>mod(x*(j+1)))),K).length!==1)return;
+    if(gcd(common.slice(),trim(common.slice(1).map((x,j)=>mod(x*(j+1)))),K).length!==1){
+      const roots=residueRoots(r,common,K);
+      return {points:roots.map(t=>map.map(([a,b])=>mod(a+b*t))),bound:common.length-1};
+    }
     const complete=full();
     const lifted=complete===system?liftFibre(map,common,system,K):undefined;
     if(lifted)return lifted;
@@ -294,17 +370,94 @@ function lift(point:number[],system:Polynomial[],K:Field){
   return coordinates.map(poly.encode);
 }
 
+// Choose a separating coordinate on a completely split residue block,
+// then interpolate its original chart coordinates. The lift must still
+// verify every equation over Q, even when the block splits modulo p.
+function interpolatePoints(points:number[][],{mod,inverse}:Field):Projection|undefined{
+  const n=points.length;
+  if(n<2||n>12)return;
+  for(const t of [1,2,-3,5,7,11,13]){
+    const weights=axes.map(i=>t**i),values=points.map(point=>mod(point.reduce((s,c,j)=>s+c*weights[j],0)));
+    if(new Set(values).size!==n)continue;
+    const product=(omit:number)=>values.reduce((p,x,i)=>i===omit?p:
+      [...p,0].map((v,j)=>mod((p[j-1]??0)-v*x)),[1]);
+    const monic=product(-1),map=axes.map(()=>Array<number>(n).fill(0));
+    for(const [i,x] of values.entries()){
+      const a=product(i),scale=inverse(a.reduceRight((s,c)=>mod(s*x+c),0));
+      for(const j of axes){
+        const w=mod(scale*points[i][j]);
+        for(let k=0;k<n;k++)map[j][k]=mod(map[j][k]+w*a[k]);
+      }
+    }
+    return {weights,map,monic};
+  }
+}
+
+function projectedLines(r:Ring,model:Equation,chart:Chart,K:Field):SurfaceLine[]|undefined{
+  const candidates=polarResidue(r,model,K,(a,b)=>gcd(a,b,K));
+  if(!candidates)return;
+  const {mod,inverse}=K;
+  const lines:SurfaceLine[]=[];
+  const pending=new Set(candidates);
+  for(const i of axes)for(const j of axes)if(i<j&&pending.size){
+    const [k,l]=axes.filter(h=>h!==i&&h!==j);
+    const block=new Map<string,number[]>();
+    for(const candidate of pending){
+      const {u,v}=candidate;
+      const minor=(a:number,b:number)=>mod(u[a]*v[b]-u[b]*v[a]);
+      const det=minor(i,j);
+      if(!det)continue;
+      pending.delete(candidate);
+      const scale=inverse(det),point=[minor(k,j),minor(i,k),minor(l,j),minor(i,l)].map(x=>mod(scale*x));
+      block.set(point.join(),point);
+    }
+    if(!block.size)continue;
+    const system=chart(model,r,j,k,l,[0,1,2,3]),rows=residue(system,K);
+    if(!rows)return;
+    const points:number[][]=[];
+    for(const point of block.values()){
+      // A line can have the first four polars zero without being
+      // contained. Keep the entire restriction, not just that jet.
+      r.spend(system.reduce((s,f)=>s+f.size,0));
+      const powers=point.map(x=>{
+        const p=[1];
+        for(let i=0;i<model.degree;i++)p.push(mod(p[i]*x));
+        return p;
+      });
+      if(rows.some(row=>mod(row.reduce((s,t)=>s+t.powers.reduce((v,n,i)=>mod(v*powers[i][n]),t.c),0))))continue;
+      if(!simple(rows,point,K))return;
+      points.push(point);
+    }
+    if(!points.length)continue;
+    const direct=points.map(p=>lift(p,system,K));
+    let answers:Z[][]|undefined;
+    if(direct.every(q=>q!==undefined))answers=direct;
+    else if(points.length===1)answers=liftResidues(r,system,K.P,[0,1],points[0].map(x=>[x]));
+    else{
+      const projection=interpolatePoints(points,K);
+      if(projection)answers=liftResidues(r,system,K.P,projection.monic,projection.map,projection.weights,true);
+    }
+    if(!answers)return;
+    for(const [a,b,c,d] of answers){
+      const u:[Z,Z,Z,Z]=['0','0','0','0'],v:[Z,Z,Z,Z]=['0','0','0','0'];
+      u[i]='1';v[j]='1';u[k]=a;v[k]=b;u[l]=c;v[l]=d;
+      lines.push({u,v,multiplicity:1});
+    }
+  }
+  if(!pending.size)return lines;
+}
+
 // The Fano scheme is closed in the projective Grassmannian. Every
 // geometric line in characteristic zero therefore specialises at p.
 // A full-rank Jacobian in the open chart gives a unique lift over any
 // extension of the local field. Account for every geometric residue
 // point on the six disjoint cells, or abandon the certificate.
 export function specialLines(e:Equation,chart:Chart){
-  if(!Number.isInteger(e.degree)||e.degree<4||e.degree>9||e.terms.length>1200||
+  if(!Number.isInteger(e.degree)||e.degree<4||e.degree>12||e.terms.length>1200||
     e.terms.some(t=>t.powers.length!==4||t.powers.some(n=>!Number.isInteger(n)||n<0)||
       t.powers.reduce((s,n)=>s+n,0)!==e.degree||t.coefficient.length>1200))return;
   const r=new Ring(['a','b','c','d']);
-  function attempt(K:Field){
+  function attempt(K:Field,order:ReadonlyArray<typeof axes[number]>=axes):SurfaceLine[]|undefined{
     const model=integral(e,K);
     if(!model)return;
     // A denominator in the change of coordinates can collapse the
@@ -312,30 +465,73 @@ export function specialLines(e:Equation,chart:Chart){
     const support=model.terms.filter(t=>coefficient(t.coefficient)[0]%K.P);
     if(axes.some(i=>support.every(t=>t.powers[i])||support.every(t=>!t.powers[i])))return;
     const lines:SurfaceLine[]=[];
-    for(const i of axes)for(const j of axes)if(i<j){
-      const [k,l]=axes.filter(t=>t!==i&&t!==j);
-      const active=axes.filter(h=>(h<2?k:l)>(h%2?j:i));
+    for(const [first,i] of order.entries())for(const [second,j] of order.entries())if(first<second){
+      const [k,l]=order.filter(t=>t!==i&&t!==j);
+      const active=axes.filter(h=>order.indexOf(h<2?k:l)>(h%2?second:first));
       const system=chart(model,r,j,k,l,active),rows=residue(system,K);
       if(!rows)return;
       const map=linearRelations(r,rows,active,e.degree,K);
       if(!map)return;
       let complete=active.length===4?system:undefined;
       const full=()=>complete??=chart(model,r,j,k,l,[0,1,2,3]);
-      const candidates=points(r,rows,map,e.degree,system,K,full);
+      const candidates=Array.isArray(map)?points(r,rows,map,e.degree,system,K,full):
+        'bound' in map?map:liftProjection(r,map,rows,full,K);
+      // A closed cell can cut off tangent directions. Retry once with
+      // this pivot first, recomputing the entire disjoint cover before
+      // using any lengths. Never carry lines across two different covers.
+      if(order===axes&&active.length!==4&&!Array.isArray(candidates))
+        return attempt(K,[i,j,k,l]);
       if(!candidates)return;
-      for(const answer of candidates){
+      const answers:{point:Z[];multiplicity:number}[]=[];
+      if(Array.isArray(candidates)){
+        for(const point of candidates)answers.push({point,multiplicity:1});
+      }
+      else{
+        // A finite projective special fibre makes the Fano scheme
+        // finite over the local base. After completion it splits into
+        // local factors over the residue points. Nakayama bounds each
+        // generic length by its special length. Equality here exhausts
+        // the *whole open cell*. Never apply this to a closed slice.
+        if(active.length!==4)return;
+        let total=0;
+        const seen=new Set<string>();
+        const cost=system.reduce((s,row)=>s+row.size,1);
+        for(const candidate of candidates.points){
+          const key=candidate.join();
+          if(seen.has(key))continue;
+          seen.add(key);
+          r.spend(cost);
+          const point=lift(candidate,system,K);
+          if(!point)continue;
+          const multiplicity=fanoChartLength(r,e,{i,j,k,l,point:point.map(coefficient)});
+          total+=multiplicity;
+          answers.push({point,multiplicity});
+        }
+        if(total!==candidates.bound)return;
+      }
+      for(const {point:answer,multiplicity} of answers){
         function vector(x:Z,y:Z,z:Z,w:Z):HomogeneousInput{
           const v:[Z,Z,Z,Z]=['0','0','0','0'];
           v[i]=x;v[j]=y;v[k]=z;v[l]=w;
           return v;
         }
         const [a,b,c,d]=answer;
-        lines.push({u:vector('1','0',a,c),v:vector('0','1',b,d)});
+        lines.push({u:vector('1','0',a,c),v:vector('0','1',b,d),multiplicity});
       }
     }
     return lines;
   }
-  try{return r.optional(250000,()=>attempt(field(65537))??attempt(field(65521)));}
+  try{
+    if(e.degree>=8){
+      const K=field(65521),model=integral(e,K);
+      if(model){
+        const result=r.optional(250000,()=>projectedLines(r,model,chart,K));
+        if(result)return result;
+      }
+      if(e.degree>9)return;
+    }
+    return r.optional(250000,()=>attempt(field(65537))??attempt(field(65521)));
+  }
   catch(error){
     if(!(error instanceof Error)||!error.message.includes('预算'))throw error;
   }

@@ -17,7 +17,7 @@ export function editorTypes(sheets:readonly EditorChoice[]) {
     {id:'sphere-space',title:'球空间'},
     {id:'program',title:'编程区'},
     {id:'dependencies',title:'依赖关系'},
-    {id:'projective-ball',title:'射影球'},
+    {id:'projective-ball',title:'无穷远平面'},
     {id:'objects',title:panelNames.objects},
     {id:'properties',title:panelNames.properties},
     {id:'command',title:'命令'},
@@ -110,9 +110,15 @@ export function auxiliaryRect(area:WindowRect,room:Available):WindowRect{
   const rect={width,height,left:area.left+(area.width-width)/2,top:area.top+(area.height-height)/2};
   return fitWindow('view',rect,room);
 }
+// New direction sheets open on the right without replacing a camera or
+// moving an existing dock. Restored panes keep their saved slot.
+export function infinityRect(area:WindowRect,room:Available):WindowRect{
+  const width=Math.min(area.width,Math.max(390,area.width*.51));
+  return fitWindow('view',{width,height:area.height,left:area.left+area.width-width,top:area.top},room);
+}
 export function openAuxiliaryWindow(desk:Desktop,id:'dependencies'|'projective-ball',area:WindowRect,room:Available):Desktop{
   if(hasWindow(desk,id))return desk;
-  return floatWindow(desk,id,auxiliaryRect(area,room));
+  return floatWindow(desk,id,id==='projective-ball'?infinityRect(area,room):auxiliaryRect(area,room));
 }
 export function openDependencyWindow(desk:Desktop,area:WindowRect,room:Available):Desktop{
   return openAuxiliaryWindow(desk,'dependencies',area,room);

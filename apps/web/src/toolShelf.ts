@@ -10,7 +10,7 @@ export const polytopesProfileLabel='多边形与多面体';
 // a tool's color, library or group.
 export const groups=[
   ['point','点','point'],['line','线','point'],['plane','平面','point'],['intersection','求交','point'],
-  ['circle','圆','curve'],['conic','圆锥曲线','curve'],['twistedCubic','空间曲线','curve'],
+  ['circle','圆','curve'],['conic','圆锥曲线','curve'],['spaceCurve','空间曲线','curve'],['twistedCubic','扭三次曲线','curve'],['ellipticQuartic','椭圆四次曲线','curve'],
   ['sphere','球','curve'],['quadric','二次曲面','curve'],['cubic','三次曲面','curve'],['quartic','四次曲面','curve'],
   ['triangle','三角形','plane'],['polyhedron','四面体','plane'],['polytopes',polytopesLabel,'plane'],
   ['numeric','数值','quantity'],['linear','线性代数','quantity'],
@@ -192,6 +192,8 @@ export function readShelf(raw:string|null,key=shelfKey):ToolShelf{
       recent.projective??='Cremona';
       if(recent.polyhedron==='Cremona')delete recent.polyhedron;
     }
+    if(recent.twistedCubic==='EllipticQuartic'){recent.ellipticQuartic??=recent.twistedCubic;delete recent.twistedCubic;}
+    if(recent.twistedCubic==='Asymptote'){recent.spaceCurve??=recent.twistedCubic;delete recent.twistedCubic;}
     if(recent.twistedCubic==='IdealPoint'){recent.projective??='IdealPoint';delete recent.twistedCubic;}
     if(recent.point==='SectionPoint'){recent.intersection??='SectionPoint';delete recent.point;}
     if(recent.polyhedron==='TetrahedronQuartics'||movedQuartic(old?.tetraTransform)){
@@ -276,6 +278,12 @@ export function toolLayout(state:ToolShelf,list:ToolList,defaults:string[]=[]):L
   if(list==='all'&&saved){
     const copy=[...saved.order];
     let markers=saved.after;
+    const cubic=copy.indexOf('twistedCubic');
+    if(cubic>=0&&!copy.includes('spaceCurve'))copy.splice(cubic,0,'spaceCurve');
+    if(cubic>=0&&!copy.includes('ellipticQuartic')){
+      copy.splice(copy.indexOf('twistedCubic')+1,0,'ellipticQuartic');
+      markers=markers.map(id=>id==='twistedCubic'?'ellipticQuartic':id);
+    }
     for(const [previous,added] of [['lineGeometry','sphereGeometry'],['polyhedron','polytopes']]){
       if(!copy.includes(previous)||copy.includes(added))continue;
       copy.splice(copy.indexOf(previous)+1,0,added);

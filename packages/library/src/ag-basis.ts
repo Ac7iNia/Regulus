@@ -5,7 +5,7 @@ export type BasisCertificate={basis:P[];combinations:P[][]};
 
 // Reject malformed sparse maps before relying on their keys for arithmetic.
 // In particular a bad denominator cannot act as an apparent zero.
-function valid(r:Ring,p:P){
+function valid(r:Ring,p:P,limit=64){
   if(!(p instanceof Map)||p.size>1200)return false;
   r.spend(1+p.size);
   for(const [key,t] of p){
@@ -17,9 +17,19 @@ function valid(r:Ring,p:P){
       if(!Number.isSafeInteger(k)||k<0)return false;
       degree+=k;
     }
-    if(degree>64||t.powers.join()!==key)return false;
+    if(degree>limit||t.powers.join()!==key)return false;
   }
   return true;
+}
+
+export {valid as validRingPolynomial};
+
+// Validate before normalizing. A bad denominator can otherwise disappear
+// when the leading term is inverted, even on a one-term generator.
+export function checkGenerators(r:Ring,rows:readonly P[]){
+  if(!Array.isArray(rows))throw new Error('理想生成元列表无效');
+  for(const p of rows)if(!valid(r,p,Number.MAX_SAFE_INTEGER))
+    throw new Error('生成元不符合当前多项式环');
 }
 
 function rebuild(r:Ring,inputs:P[],row:P[]){
@@ -30,15 +40,17 @@ function rebuild(r:Ring,inputs:P[],row:P[]){
 
 // Independent replay. No calls to the basis builder or reliance on the
 // critical pairs it chose to skip. Budget errors propagate as undecided.
-export function verifyBasis(r:Ring,generators:P[],certificate:BasisCertificate):boolean{
+export function verifyBasis(r:Ring,generators:P[],certificate:BasisCertificate,options:{sparse?:boolean}={}):boolean{
+  const limit=options.sparse?Number.MAX_SAFE_INTEGER:64;
+  if(options.sparse)r=r.sparseBasisRing();
   const {basis,combinations}=certificate;
   if(!Array.isArray(basis)||!Array.isArray(combinations)||basis.length>80||
     combinations.length!==basis.length)return false;
-  for(const f of generators)if(!valid(r,f))return false;
+  for(const f of generators)if(!valid(r,f,limit))return false;
   for(const [i,g] of basis.entries()){
     const row=combinations[i];
-    if(!valid(r,g)||!g.size||!Array.isArray(row)||row.length!==generators.length)return false;
-    for(const c of row)if(!valid(r,c))return false;
+    if(!valid(r,g,limit)||!g.size||!Array.isArray(row)||row.length!==generators.length)return false;
+    for(const c of row)if(!valid(r,c,limit))return false;
     const [n,d]=r.leading(g).value;
     if(n!==d||r.sub(g,rebuild(r,generators,row)).size)return false;
   }
@@ -60,11 +72,13 @@ export function verifyBasis(r:Ring,generators:P[],certificate:BasisCertificate):
   return true;
 }
 
-export function certifiedBasis(r:Ring,generators:P[]):BasisCertificate{
-  for(const f of generators)if(!valid(r,f))throw new Error('生成元不符合当前多项式环');
+export function certifiedBasis(r:Ring,generators:P[],options:{sparse?:boolean}={}):BasisCertificate{
+  const limit=options.sparse?Number.MAX_SAFE_INTEGER:64;
+  if(options.sparse)r=r.sparseBasisRing();
+  for(const f of generators)if(!valid(r,f,limit))throw new Error('生成元不符合当前多项式环');
   const combinations:P[][]=[];
   const certificate={basis:r.basis(generators,combinations),combinations};
-  if(!verifyBasis(r,generators,certificate))throw new Error('Gröbner 基证据校验失败');
+  if(!verifyBasis(r,generators,certificate,options))throw new Error('Gröbner 基证据校验失败');
   return certificate;
 }
 

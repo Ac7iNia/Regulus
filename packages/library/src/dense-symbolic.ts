@@ -7,6 +7,7 @@ import {MatrixSnapshot,matrixSlotBytes,scalarStorage} from './matrix-snapshot.ts
 import {simplex} from './dense-simplex.ts';
 import {cancelRowScales} from './rank-reduction.ts';
 import {splitContent} from './dense-content.ts';
+import {densePencil} from './dense-pencil.ts';
 
 const literal=(exact:string,dimension=0):T=>({op:'number',value:{exact,dimension,approximation:null}});
 const op=(operator:string,a:T,b:T):T=>({op:'binary',operator,a,b});
@@ -217,7 +218,63 @@ function sampleStorage(key:Uint8Array,data:Samples){
 export function denseSymbolic(matrix:PolynomialMatrix,dimension:number){
   const {n,m,rhs,ids,poles}=matrix;
   if(!matrix.large||m!==n||n<9||rhs&&rhs!==n)return;
-  const {rows:cleared,rowFactors}=ids.length>1?cancelRowScales(matrix):matrix;
+  const {rows:cleared,rowFactors}=cancelRowScales(matrix);
+  const symbols:T[]=ids.map(id=>({op:'symbol',id}));
+  let remaining:number=mathLimits.matrixExtendedBytes;
+  function term(powers:number[],value:Q){
+    const text=encode(value);
+    remaining-=text.length+16*powers.filter(Boolean).length;
+    if(remaining<0||value.some(v=>v.toString(2).length>4096))throw new Error('符号矩阵系数或结果长度超出预算');
+    const list=powers.flatMap((k,j)=>k?[power(symbols[j],k)]:[]);
+    if(value[0]!==value[1]||!list.length)list.unshift(literal(text));
+    return combine('*',list);
+  }
+  const original=(p:P)=>combine('+',[...p.values()].map(t=>term(t.powers,t.value)));
+  const source=poles.map(p=>power(original(p),0));
+  function guarded(t:T,tests:T[]){
+    return tests.length?op('*',combine('*',tests.slice()),t):t;
+  }
+  function determinantResult(t:T,unit:number){
+    const factors=rowFactors.flat().map(original);
+    if(factors.length)t=op('/',t,combine('*',factors));
+    if(unit)t=op('*',literal('1',unit),t);
+    return [guarded(t,source),guarded(literal('0',unit),source)] as const;
+  }
+  const pencil=densePencil({...matrix,rows:cleared},sample);
+  if(pencil){
+    const {u,v,characteristic,denominator,numerator}=pencil;
+    const x=original(u),y=original(v),unit=(z:T)=>z.op==='number'&&z.value.exact==='1';
+    function basis(d:number){
+      return Array.from({length:d+1},(_,i)=>{
+        const list:T[]=[];
+        if(i<d&&!unit(x))list.push(power(x,d-i));
+        if(i&&!unit(y))list.push(power(y,i));
+        return combine('*',list);
+      });
+    }
+    function form(p:Poly,terms=basis(p.length-1)){
+      return combine('+',p.flatMap((q,i)=>{
+        if(!q[0])return [];
+        remaining-=24;
+        const a=term([],q);
+        return [unit(a)?terms[i]:unit(terms[i])?a:op('*',a,terms[i])];
+      }));
+    }
+    const determinant=(unit:number)=>determinantResult(form(characteristic),unit);
+    const answer:(readonly [T,T])[][]=[];
+    if(rhs){
+      const den=form(denominator),terms=basis(denominator.length-2);
+      const tests=[...source,power(den,0)],zero=guarded(literal('0',-dimension),tests);
+      const right=cleared.map((row,i)=>original(row.get(n+i)?.[0]??new Map()));
+      for(let i=0;i<n;i++)answer.push(Array.from({length:n},(_,j)=>{
+        let t=op('/',form(numerator(i,j),terms),den);
+        if(!unit(right[j]))t=op('*',t,right[j]);
+        if(dimension)t=op('*',literal('1',-dimension),t);
+        return [guarded(t,source),zero] as const;
+      }));
+    }
+    return {singular:false as const,determinant,answer};
+  }
   const {rows,left,right}=splitContent(cleared,matrix);
   const data=prepare({...matrix,rows});
   if(!data)return;
@@ -255,21 +312,10 @@ export function denseSymbolic(matrix:PolynomialMatrix,dimension:number){
     }
   }
   const coefficients=(v:bigint[])=>data.grid?trim(v.map((x):Q=>[x,1n])):interpolate(nodes,v);
-  const det=coefficients(values),symbols:T[]=ids.map(id=>({op:'symbol',id}));
-  let remaining:number=mathLimits.matrixExtendedBytes;
-  function term(powers:number[],value:Q){
-    const text=encode(value);
-    remaining-=text.length+16*powers.filter(Boolean).length;
-    if(remaining<0||value.some(v=>v.toString(2).length>4096))throw new Error('符号矩阵系数或结果长度超出预算');
-    const list=powers.flatMap((k,j)=>k?[power(symbols[j],k)]:[]);
-    if(value[0]!==value[1]||!list.length)list.unshift(literal(text));
-    return combine('*',list);
-  }
+  const det=coefficients(values);
   function expression(p:Poly,col=-1,scale=1n){
     return combine('+',p.flatMap(([a,b],i)=>a?[term(decode(i,col),fraction(a,b*scale))]:[]));
   }
-  const original=(p:P)=>combine('+',[...p.values()].map(t=>term(t.powers,t.value)));
-  const source=poles.map(p=>power(original(p),0));
   const factors=new Map<string,T>();
   function factor(p:P){
     const key=matrix.ring.print(p);
@@ -278,16 +324,10 @@ export function denseSymbolic(matrix:PolynomialMatrix,dimension:number){
   }
   const rowTerms=Array.from({length:n},(_,i)=>left.has(i)?factor(left.get(i)!):undefined);
   const columnTerms=Array.from({length:n},(_,i)=>right.has(i)?factor(right.get(i)!):undefined);
-  function guarded(t:T,tests:T[]){
-    return tests.length?op('*',combine('*',tests.slice()),t):t;
-  }
   function determinant(unit:number){
     let t=expression(det,-1,scale);
     if(left.size||right.size)t=op('*',t,combine('*',[...rowTerms,...columnTerms].filter((x):x is T=>!!x)));
-    const factors=rowFactors.flat().map(original);
-    if(factors.length)t=op('/',t,combine('*',factors));
-    if(unit)t=op('*',literal('1',unit),t);
-    return [guarded(t,source),guarded(literal('0',unit),source)] as const;
+    return determinantResult(t,unit);
   }
   const answer:(readonly [T,T])[][]=[];
   if(rhs){

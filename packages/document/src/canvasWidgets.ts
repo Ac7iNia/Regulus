@@ -10,7 +10,7 @@ export type CanvasWidget=(
 
 export const widgetKey=(w:CanvasWidget)=>w.kind==='toggle'?'toggle:'+w.target:JSON.stringify([w.x,w.y]);
 export function hasDrawing(kind:ConstructionDefinition['kind']){
-  return !['tensor','scalar','matrix','list','projectiveMap','isoconjugation','lineFamily','kleinQuadric'].includes(kind);
+  return !['quadricSystem','tensor','scalar','matrix','list','projectiveMap','isoconjugation','lineFamily','kleinQuadric'].includes(kind);
 }
 function bindings(definitions:readonly ConstructionDefinition[],groups:readonly ObjectCollection[]){
   const targets=new Set(groups.map(g=>g.id)),sliders=new Set<string>();

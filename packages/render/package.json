@@ -3,6 +3,6 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "exports": {".":"./src/viewport.ts","./materials":"./src/surfaceMaterials.ts","./preselection":"./src/preselection.ts","./pick-layers":"./src/pickLayers.ts","./grid":"./src/referenceGrid.ts","./navigation":"./src/orbitNavigation.ts","./camera":"./src/cameraFraming.ts","./point-guide":"./src/pointGuide.ts","./publication-packed":"./src/publicationPacked.ts","./visual-wells":"./src/visualWells.ts"},
+  "exports": {".":"./src/viewport.ts","./polynomial-ray":"./src/polynomial-ray.ts","./materials":"./src/surfaceMaterials.ts","./preselection":"./src/preselection.ts","./pick-layers":"./src/pickLayers.ts","./grid":"./src/referenceGrid.ts","./navigation":"./src/orbitNavigation.ts","./camera":"./src/cameraFraming.ts","./point-guide":"./src/pointGuide.ts","./publication-packed":"./src/publicationPacked.ts","./visual-wells":"./src/visualWells.ts"},
   "dependencies": { "@projective3d/contracts": "0.1.0", "@projective3d/interaction": "0.1.0", "three": "0.187.0" }
 }

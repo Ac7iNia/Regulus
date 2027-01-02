@@ -1,7 +1,7 @@
 import type {Equation,ExactComplexInput as Z,HomogeneousInput as H,IdealSolution,KernelPort} from '@projective3d/contracts';
 import {coefficient,complexCoordinates,compute,Ring,solveIdeal,univariate as poly,withRingBudget} from '@projective3d/library';
 import {axes} from './singular-polynomial.ts';
-import {certifiedLineFamily,pluckerFamily,type SurfaceLine} from './classic-lines.ts';
+import {certifiedLineFamily,independentFrame,pluckerFamily,rationalLineForm,type SurfaceLine} from './classic-lines.ts';
 import {zero} from './projective/dynamics-linear.ts';
 import {cyclicCubicLines,diagonalLines} from './fano-diagonal.ts';
 import {separatedLines} from './fano-binary.ts';
@@ -10,6 +10,7 @@ import {secantCubicLines} from './fano-secant.ts';
 import {diagonalizedLines} from './fano-diagonalize.ts';
 import {normCubicFamily} from './fano-norm.ts';
 import {scroll} from './fano-scroll.ts';
+import {coneVertex,correspondence} from './fano-correspondence.ts';
 import {polarCubicFamily} from './fano-polar.ts';
 import {specialLines} from './fano-special.ts';
 import {factorDimension,fanoFactors,fanoParts,sparseFactors} from './fano-components.ts';
@@ -114,7 +115,7 @@ function solveChart(r:Ring,system:Polynomial[],degree:number){
 
 export function fanoDimension(e:Equation){
   return withRingBudget(()=>{
-    if(!e.terms.length||e.degree<1||e.terms.some(t=>!/^[-]?\d+(?:\/[1-9]\d*)?$/.test(t.coefficient)))
+    if(!rationalLineForm(e))
       throw new Error('直线簇维数未决, 需要非零的有理齐次曲面');
     if(e.degree===1||axes.some(i=>e.terms.every(t=>t.powers[i])))return 2;
     // A diagonal form in three variables is a cone over a smooth
@@ -126,6 +127,7 @@ export function fanoDimension(e:Equation){
     }
     const ruling=scroll(e);
     if(ruling)return ruling.plane?2:1;
+    if(correspondence(e)||coneVertex(e))return 1;
     const sparse=sparseFactors(e);
     if(sparse?.every(f=>f.equation.degree<e.degree))return factorDimension(sparse,fanoDimension);
     const finite=specialLines(e,chartSystem);
@@ -154,11 +156,12 @@ export function verifiedFanoFamily(kernel:KernelPort,e:Equation,lines:readonly S
 
 function solveLines(kernel:KernelPort,e:Equation,realSubset:boolean){
   return withRingBudget(()=>{
+    if(!rationalLineForm(e))throw new Error('一般直线坐标片需要有理系数的非零齐次曲面');
+    independentFrame(kernel,e);
     if(e.degree<=2||axes.some(i=>e.terms.every(t=>!t.powers[i])||e.terms.every(t=>t.powers[i]>0)))
       throw new Error(ruled);
-    if(e.terms.some(t=>!/^[-]?\d+(?:\/[1-9]\d*)?$/.test(t.coefficient)))
-      throw new Error('一般直线坐标片需要有理系数');
     if(scroll(e))throw new Error(ruled);
+    if(correspondence(e)||coneVertex(e))throw new Error(ruled);
     const direct=diagonalLines(kernel,e)??cyclicCubicLines(kernel,e);
     if(direct)return verifiedFanoFamily(kernel,e,direct,'local');
     // A specialised complex enumeration may fail even when the real

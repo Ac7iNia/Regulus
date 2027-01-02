@@ -2,6 +2,7 @@ import {affineWeight,inverseFrame,type Chart} from './coordinate-frame.ts';
 import {mathLimits,type Equation,type HomogeneousInput} from '@projective3d/contracts';
 import {one,zero} from './roots.ts';
 import {integerPullback} from './form-factors-integer.ts';
+import {recoverWeightRows} from './weight-recovery.ts';
 import {add,coefficient,gcd,multiply,inputCoefficient,plus,times,constructionLimits,PolynomialBudgetError,type Polynomial,type PolynomialLimits} from './polynomial.ts';
 import {parseEquation} from './equations.ts';
 import {frameRevision,matchesRows,rowRevision} from './equation-revision.ts';
@@ -43,7 +44,8 @@ function affineTerms(terms:Equation['terms'],step:(p:Polynomial,h:Polynomial,q:P
     const powers=[...t.powers],k=powers[3];
     powers[3]=0;
     if(!byW.has(k))byW.set(k,new Map());
-    byW.get(k)!.set(powers.join(),{powers,value:coefficient(t.coefficient)});
+    const group=byW.get(k)!,key=powers.join(),old=group.get(key),value=coefficient(t.coefficient);
+    group.set(key,{powers,value:old?plus(old.value,value):value});
   }
   // An input exponent may be as large as MAX_SAFE_INTEGER. Iterate
   // occupied layers only, and skip empty gaps after exact cancellation.
@@ -69,8 +71,9 @@ function encodeTerms(p:Polynomial){
 // Once the getter has run, every reuse also checks all materialized rows.
 type Rows=Equation['terms'];
 type AlgebraicSource={input:string;limits?:Partial<PolynomialLimits>};
-type WeightLift={degree:number;frame:NonNullable<Equation['frame']>;affine:Rows;termCount:number;denseWorld?:true;algebraic?:AlgebraicSource};
-type LiftSource=Omit<WeightLift,'frame'|'denseWorld'>;
+type WeightLift={degree:number;frame:NonNullable<Equation['frame']>;affine:Rows;termCount:number;
+  denseWorld?:true;spatialPower?:true;algebraic?:AlgebraicSource};
+type LiftSource=Omit<WeightLift,'frame'|'denseWorld'|'spatialPower'>&{minimum?:number};
 type Provenance={rows:Rows;revision:ReturnType<typeof rowRevision>;getter?:()=>Rows};
 type ChartSource={degree:number;revision:ReturnType<typeof rowRevision>;terms:Rows;cost:number;affine?:Rows};
 const compact=new WeakMap<Rows,ChartSource>();
@@ -147,6 +150,20 @@ export function termCount(e:Equation){
   return liftSource(e)?.termCount??e.terms.length;
 }
 
+function above(source:LiftSource,n:number){
+  if(source.minimum!==undefined){
+    if(source.minimum>n)return true;
+    if(layerSize(source.degree)<=n)return false;
+  }
+  return source.termCount>n;
+}
+// Compare bounds only for an unexposed, validated lift. After materializing,
+// even a length-only edit of the public rows must take effect immediately.
+export function moreTermsThan(e:Equation,n:number){
+  const source=!expanded.has(e)&&liftSource(e);
+  return source?above(source,n):termCount(e)>n;
+}
+
 export function packWeightLift(e:Equation):WeightLift|undefined{
   if(!e.frame||e.sourceChart)return;
   let source=liftSource(e);
@@ -158,16 +175,23 @@ export function packWeightLift(e:Equation):WeightLift|undefined{
     expanded.set(e,{rows,revision:chart.revision,getter:Object.getOwnPropertyDescriptor(e,'terms')?.get});
     pending.set(e,source);
   }
-  const {affine,termCount,degree,algebraic}=source;
-  if(termCount<256||affine.length*liftRatio>=termCount)return;
+  const {affine,degree,algebraic}=source;
+  if(!above(source,Math.max(255,affine.length*liftRatio)))return;
   const frame=frameRevision(e.frame),cached=packets.get(e);
   if(cached?.source===source&&cached.frame===frame)return cached.packet;
   // A d-th power of a row with four nonzero coefficients already covers
   // the entire world layer. Avoid expanding it just to transmit a chart.
-  let denseWorld=false;
+  let denseWorld=false,spatialPower=false;
   try{
     const rows=weightRows(e.frame);
     denseWorld=rows.some((row,i)=>row.every(x=>x[0])&&affine.some(t=>t.powers[i]===degree));
+    // A power involving all three spatial coordinates takes at least
+    // C(d+2,2) products to expand before any cross-term cancellations.
+    // This is only a transport hint. The sampling worker reconstructs
+    // the ordered source, then verifies the chart and its full residual.
+    if(!denseWorld&&!algebraic&&degree>12&&degree<=128&&degree%2===0&&
+        (degree+1)*(degree+2)/2>=Math.max(128,4*affine.length))
+      spatialPower=rows.some((row,i)=>row.slice(0,3).every(x=>x[0])&&affine.some(t=>t.powers[i]===degree));
   }catch{denseWorld=true;}
   // Never expose a writable reference to the source or the user's frame.
   const detached=structuredClone(e.frame);
@@ -175,7 +199,11 @@ export function packWeightLift(e:Equation):WeightLift|undefined{
     for(const value of row)if(typeof value!=='string')Object.freeze(value);
     Object.freeze(row);
   }
-  const packet:WeightLift={degree,frame:Object.freeze(detached),affine,termCount,...denseWorld&&{denseWorld:true}};
+  // Most local display calls need only the two hints. Cloning or writing
+  // the packet always obtains its exact, immutable count.
+  const snapshot=source;
+  const packet:WeightLift={degree,frame:Object.freeze(detached),affine,get termCount(){return snapshot.termCount;},
+    ...denseWorld&&{denseWorld:true},...spatialPower&&{spatialPower:true}};
   if(algebraic){
     const {input,limits}=algebraic;
     packet.algebraic=Object.freeze({input,limits:limits&&Object.freeze({...limits})});
@@ -219,19 +247,23 @@ export function unpackWeightLift(packet:WeightLift):Equation{
 // Expand h^d once in lexicographic order using the multinomial formula.
 // The last layer is the entire cache. Never retain any user coefficient.
 type Weight={key:string;powers:number[];value:bigint;negative:string;slot:number};
-let layer:{degree:number;rows:Weight[]}|undefined;
+let layer:{degree:number;rows:Weight[];top:Map<string,Weight>;distinct:Weight[]}|undefined;
 function weights(d:number){
   if(layer?.degree===d)return layer.rows;
   if(dense(d))throw new PolynomialBudgetError('重心齐次化超出项数预算');
   const rows:Weight[]=[],factorial=[1n],slots=new Map<bigint,number>();
+  const top=new Map<string,Weight>(),distinct:Weight[]=[];
   for(let i=1;i<=d;i++)factorial.push(factorial[i-1]*BigInt(i));
   for(let x=d;x>=0;x--)for(let y=d-x;y>=0;y--)for(let z=d-x-y;z>=0;z--){
     const w=d-x-y-z,powers=[x,y,z,w];
     const value=factorial[d]/(factorial[x]*factorial[y]*factorial[z]*factorial[w]);
     if(!slots.has(value))slots.set(value,slots.size);
-    rows.push({key:powers.join(),powers,value,negative:String(-value),slot:slots.get(value)!});
+    const row={key:powers.join(),powers,value,negative:String(-value),slot:slots.get(value)!};
+    rows.push(row);
+    if(!w)top.set(row.key,row);
+    if(!distinct[row.slot])distinct.push(row);
   }
-  layer={degree:d,rows};
+  layer={degree:d,rows,top,distinct};
   return rows;
 }
 
@@ -281,7 +313,7 @@ function mixedBasis(e:Equation,charge:(n:number)=>void){
   let result:Equation;
   charge(e.terms.length);
   try{
-    result=integerPullback(e,[[one,zero,zero,zero],[zero,one,zero,zero],
+    result=recoverWeightRows(e,work)??integerPullback(e,[[one,zero,zero,zero],[zero,one,zero,zero],
       [zero,zero,one,zero],[minus,minus,minus,one]],work);
   }catch{
     // Unrelated denominators can exceed the integer bit budget even
@@ -347,7 +379,7 @@ export function compactWeightChart(e:Equation){
   }catch{/* An unavailable local chart never changes the defining equation. */}
 }
 
-export function homogenize(terms:Term[],chart:Chart,overflow?:(degree:number,affine:Term[])=>Equation){
+export function homogenize(terms:Term[],chart:Chart,overflow?:(degree:number,affine:Term[])=>Equation):Equation{
   let degree=Math.max(0,...terms.map(t=>degreeOf(t.powers)));
   if(!degree)throw new Error('方程须为非恒定多项式');
   // A homogeneous input is projective, even when h is one of its factors.
@@ -474,15 +506,32 @@ export function measureLift<T>(terms:Monomials,degree:number,padding:number,
     choose.push([1n,...row.slice(1).map((c,k)=>c+row[k]),1n]);
   }
   type Row={index:number;gap:number;weight:bigint};
+  // For exact rational counting only, split the axis with the most
+  // distinct exponents first. This permutation never affects expansion
+  // order, algebraic arithmetic, or construction's original work charge.
+  const order=[0,1,2];
+  if(skipSingle){
+    const counts=order.map(i=>new Set(terms.map(t=>t.powers[i])).size);
+    order.sort((a,b)=>counts[b]-counts[a]);
+  }
   function count(rows:Row[],axis:number):number{
-    if(skipSingle&&rows.length===1){
-      const k=rows[0].gap;
-      return axis===0?layerSize(k):axis===1?(k+1)*(k+2)/2:k+1;
+    if(skipSingle&&rows.length){
+      const {index,gap:k}=rows[0],p=terms[index].powers;
+      // A common remaining monomial times the same power of the sum
+      // has either its entire simplex or no support after cancellation.
+      if(rows.length===1||rows.every(r=>r.gap===k&&order.every((j,i)=>i<axis||terms[r.index].powers[j]===p[j]))){
+        if(rows.length>1){
+          let value:T|undefined;
+          for(const r of rows)value=accumulate(value,r.index,r.weight);
+          if(!nonzero(value!))return 0;
+        }
+        return axis===0?layerSize(k):axis===1?(k+1)*(k+2)/2:k+1;
+      }
     }
     if(axis===2){
       const z=new Map<number,T>();
       for(const {index,gap,weight} of rows)for(let i=0;i<=gap;i++){
-        const key=terms[index].powers[2]+i;
+        const key=terms[index].powers[order[2]]+i;
         z.set(key,accumulate(z.get(key),index,weight*choose[gap][i]));
       }
       let size=0;
@@ -491,7 +540,7 @@ export function measureLift<T>(terms:Monomials,degree:number,padding:number,
     }
     const slices=new Map<number,Row[]>();
     for(const {index,gap,weight} of rows)for(let i=0;i<=gap;i++){
-      const key=terms[index].powers[axis]+i;
+      const key=terms[index].powers[order[axis]]+i;
       if(!slices.has(key))slices.set(key,[]);
       slices.get(key)!.push({index,gap:gap-i,weight:weight*choose[gap][i]});
     }
@@ -501,10 +550,51 @@ export function measureLift<T>(terms:Monomials,degree:number,padding:number,
   }
   return count(terms.map(({powers},index)=>({index,gap:degree-degreeOf(powers),weight:1n})),0);
 }
-function mixedCount(terms:Term[],degree:number,padding:number){
-  const values=terms.map(t=>coefficient(t.coefficient));
-  const denominator=values.reduce((d,[,b])=>d/gcd(d,b)*b,1n);
-  const scaled=values.map(([a,b])=>a*(denominator/b));
+
+// Remove a common lowest monomial. In the remaining simplex, a nonzero
+// residue proves that the corresponding integer coefficient is nonzero.
+// Zero residues always go back to the exact cancellation count.
+// Reuse a bounded zero-padded layer. The extra coordinate on each low
+// face makes all three predecessors valid, even on an axis. This scratch
+// store holds only residues and is never shared with an Equation.
+let residueLayer=new Float64Array(0);
+function fullLift(terms:Monomials,scaled:bigint[],lowest:number,padding:number){
+  if(terms.length<32||terms.length>256||padding>34)return false;
+  const modulus=4000003,m=BigInt(modulus),s=padding+2,area=s*s,origin=area+s+1;
+  if(scaled[lowest]%m===0n)return false;
+  const base=terms[lowest].powers;
+  if(residueLayer.length<area*s)residueLayer=new Float64Array(area*s);
+  else residueLayer.fill(0,0,area*s);
+  const layer=residueLayer;
+  for(let i=0;i<terms.length;i++){
+    const p=terms[i].powers;
+    // The common exponent can itself be near MAX_SAFE_INTEGER.
+    const k=origin+(p[0]-base[0])*area+(p[1]-base[1])*s+(p[2]-base[2]);
+    layer[k]+=Number(scaled[i]%m);
+  }
+  // Descending xyz leaves the three predecessors untouched. The slot
+  // itself holds the previous w contribution or the new w-free term.
+  // Initial sums are <256*2^22. At most 11 steps before each reduction
+  // keep all additions below 2^52. The quotient fits a signed word.
+  for(let d=1;d<=padding;d++){
+    const reduce=d%11===0||d===padding;
+    for(let x=d;x>=0;x--)for(let y=d-x;y>=0;y--){
+      const start=origin+x*area+y*s;
+      for(let k=start+d-x-y;k>=start;k--){
+        const value=layer[k]+layer[k-area]+layer[k-s]+layer[k-1];
+        layer[k]=reduce?value-Math.trunc(value/modulus)*modulus:value;
+        if(d===padding&&!layer[k])return false;
+      }
+    }
+  }
+  return true;
+}
+function mixedCount(groups:Polynomial[],degree:number,padding:number){
+  // Horner's private groups already contain the checked rationals, or
+  // their common integer scaling. Counting never changes their order.
+  const terms=groups.flatMap(p=>[...p.values()]);
+  const denominator=terms.reduce((d,{value:[,b]})=>d%b?d/gcd(d,b)*b:d,1n);
+  const scaled=terms.map(({value:[a,b]})=>b===denominator?a:a*(denominator/b));
   // If the lowest monomial divides every other one, its h^padding
   // layer covers the whole support. A cancelled entry would force
   // G/gcd(G,c) to divide its multinomial coefficient, hence padding!,
@@ -519,6 +609,7 @@ function mixedCount(terms:Term[],degree:number,padding:number){
       for(let k=2;k<=padding;k++)factorial*=BigInt(k);
       if(factorial%divisor)return layerSize(padding);
     }
+    if(fullLift(terms,scaled,i,padding))return layerSize(padding);
   }
   return measureLift<bigint>(terms,degree,padding,(prev,i,n)=>(prev??0n)+scaled[i]*n,v=>!!v,true);
 }
@@ -534,26 +625,52 @@ export function visitLift(terms:Monomials,degree:number,visit:(powers:number[],i
   }
 }
 
+// If the first nonlinear affine layer has degree k+1, all xyz exponents
+// j of total degree <= k come from (c*h+L)*h^(d-1) alone. After dividing
+// by the multinomial coefficient their values are c + dot(j,L)/d.
+// A strict bound proves a whole prefix nonzero, independent of the rest.
+function prefixSize(groups:Polynomial[],degree:number){
+  if(degree>34||degree<11||groups.length!==degree+1)return;
+  const k=groups.findIndex((p,i)=>i>=2&&p.size>0)-1;
+  if(k<10)return;
+  const c=groups[0].values().next().value?.value;
+  if(!c?.[0])return;
+  const magnitude=(x:bigint)=>x<0n?-x:x;
+  const bound=BigInt(degree)*magnitude(c[0]);
+  for(const {value:[a,b]} of groups[1].values()){
+    if(BigInt(k)*magnitude(a*c[1])>=bound*magnitude(b))return;
+  }
+  return layerSize(k);
+}
+
 function lift(terms:Term[],degree:number,chart:Chart,step:(p:Polynomial,h:Polynomial,q:Polynomial)=>Polynomial,work:number){
   const h=affineWeight(chart,[0,1,2,3].map(i=>monomial(i)),parts=>parts.reduce(add));
   const first=Math.min(...terms.map(t=>degreeOf(t.powers)));
   if(degree-first>constructionLimits.maxTerms)throw new PolynomialBudgetError('重心齐次化超出展开预算');
   const groups=Array.from({length:degree-first+1},():Polynomial=>new Map());
+  // Both lazy getters must see the same private input, including the
+  // powers held by the Horner layers. A caller may reuse its buffers.
+  terms=copyRows(terms);
+  let merged=false;
   for(const {powers,coefficient:c} of terms){
-    groups[degreeOf(powers)-first].set(powers.join(),{powers,value:coefficient(c)});
+    const group=groups[degreeOf(powers)-first],key=powers.join(),old=group.get(key),value=coefficient(c);
+    if(old||!value[0])merged=true;
+    group.set(key,{powers,value:old?plus(old.value,value):value});
   }
+  // Cancellation can lower the affine degree. Re-enter with the
+  // canonical nonzero support only once, before publishing a packet.
+  if(merged)return homogenize(groups.flatMap(encodeTerms),chart);
   // Horner evaluation of F_0 h^n + F_1 h^(n-1) + ... + F_n.
   if(!first&&groups[0].size&&groups.slice(1,-1).every(p=>!p.size)){
     const top=groups[degree],c=groups[0].values().next().value!.value;
     const unit=c[0]===-1n&&c[1]===1n,scaled:string[]=[];
-    // Check every distinct coefficient and fold collisions now. Only
-    // allocation of the ordered term objects can wait for a reader.
-    for(const row of weights(degree)){
-      const old=top.get(row.key);
-      if(old)old.value=plus(old.value,times(c,[row.value,1n]));
-      else if(!unit)scaled[row.slot]??=inputCoefficient(times(c,[row.value,1n]));
-    }
-    const prefix=encodeTerms(top),count=weights(degree).length-top.size+prefix.length;
+    // Only w-free rows can collide after eliminating w. Check each
+    // distinct multiplier once: by permutation every value occurs also
+    // in a row with w>0, hence at least one untouched coefficient.
+    const rows=weights(degree),current=layer!;
+    for(const [key,old] of top)old.value=plus(old.value,times(c,[current.top.get(key)!.value,1n]));
+    if(!unit)for(const row of current.distinct)scaled[row.slot]=inputCoefficient(times(c,[row.value,1n]));
+    const prefix=encodeTerms(top),count=rows.length-top.size+prefix.length;
     const large=count>=256&&terms.length*8<count;
     function expand(){
       const lifted=prefix.slice();
@@ -590,9 +707,16 @@ function lift(terms:Term[],degree:number,chart:Chart,step:(p:Polynomial,h:Polyno
   const padding=degree-first;
   if(!fitsMixed(terms,degree,padding,work,!!denominator))return {degree,terms:expand()};
   let expanded:Term[]|undefined,size:number|undefined;
-  const e={degree,get terms():Term[]{return expanded??=materializedLift(e,expand());}};
-  pending.set(e,{degree,affine:savedRows(terms),get termCount(){
-    return expanded?.length??(size??=mixedCount(terms,degree,padding));
+  const e={degree,get terms():Term[]{
+    if(!expanded){
+      const rows=expand();
+      size=rows.length;
+      expanded=materializedLift(e,rows);
+    }
+    return expanded;
+  }};
+  pending.set(e,{degree,affine:savedRows(terms),minimum:prefixSize(groups,degree),get termCount(){
+    return size??=mixedCount(groups,degree,padding);
   }});
   return e;
 }

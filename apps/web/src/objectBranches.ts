@@ -115,7 +115,7 @@ function groupObjects(defs:readonly Definition[],mode:TreeMode,selected:string|n
     for(const d of defs){
       const type=objectType(d,results?.get(d.id));
       const kind=type==='specialComplex'||type==='generalComplex'?'lineComplex':
-        type==='imaginarySphere'?'sphere':
+        d.kind==='quadricSystem'?'quadricSystem':type==='imaginarySphere'?'sphere':
         quadricSubtypes.has(type)?'quadric':type;
       if(!entries.has(kind))entries.set(kind,[]);
       entries.get(kind)!.push(d);
@@ -161,7 +161,7 @@ export function matchesObject(d:Definition,names:ReadonlyMap<string,string>,quer
   const owner=slot&&byId?.get(d.inputs[0]);
   if(owner&&(owner.name+'.'+slot).toLowerCase().includes(query))return true;
   if(objectTypeLabel(d,r).toLowerCase().includes(query))return true;
-  if((d.kind==='sphereFamily'||d.kind==='lieSphere')&&objectTypeNames[d.kind].includes(query))return true;
+  if((d.kind==='quadricSystem'||d.kind==='sphereFamily'||d.kind==='lieSphere')&&objectTypeNames[d.kind].includes(query))return true;
   if(r?.status!=='valid')return false;
   if(r.value.absolute==='conic'&&'绝对二次曲线'.includes(query))return true;
   if(r.value.absolute==='point'&&'虚圆点'.includes(query))return true;

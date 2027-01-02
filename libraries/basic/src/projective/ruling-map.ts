@@ -57,6 +57,8 @@ export function rulingMapTools(library:LibraryImport):ExtensionTool[]{
         }
       })});
   }
+  add('RulingMapSystem','母线对合',['quadricSystem','quadric'],'选择二次曲面束, 束成员和母线族.',
+    (k,[s,q],a)=>create(pencil(k,s),q,ordinal(a[0],2,'分支')-1),true);
   for(const pair of [false,true]){
     add(pair?'RulingMapPair':'RulingMapCurve','母线对合',pair?['quadric','quadric','quadric']:['curve','quadric'],
       '选择光滑椭圆四次曲线或确定它的两张二次曲面, 再选束成员和母线族. 锥面仅有第 1 族.',

@@ -3,9 +3,10 @@ import {construct,formalMember,structureTools} from './structures.ts';
 import {actionTools,constructAction} from './actions.ts';
 import {calculusCommands,calculusNotation,calculate,symbolicArithmetic} from './calculus.ts';
 import {extendedTools,extendedCommands,extendedOperation} from './extended.ts';
+import {linearOperation,matrixOperands} from './extendedLinear.ts';
 import {researchOperation,orbitCommands,orbitOperation} from './research.ts';
 import {memberTypes} from './members.ts';
-import {matrixOperation} from './matrices.ts';
+import {denseCommands,matrixOperation} from './matrices.ts';
 import {partialEquation} from './geometry.ts';
 import {recognizeNotation} from './syntax.ts';
 import type {AlgebraTool,AlgebraValue} from './types.ts';
@@ -67,8 +68,43 @@ const properties=new Set(['IsNormal','IsAbelian','IsField','IsInjective','IsSurj
 const reserved=(id:string)=>classicalCommands.has(id)||orbitCommands.has(id)||extendedCommands.has(id)||calculusCommands.has(id)||properties.has(id)||algebraRegistry.has(id)||declarations.has(id)||['Element','Matrix','LargeMatrix','SparseMatrix','Det','Determinant','Rank','Transpose'].includes(id);
 
 type Resolve=(name:string)=>AlgebraValue|undefined;
-export function evaluateFormula(input:string,domain:'R'|'C'|'Q',resolve:Resolve,restore=false):ReturnType<typeof evaluateExpression>&{recognized?:string;operation?:string;identity?:boolean;status?:ClassicalFailure}{
-  const recognized=calculusNotation(input)??recognizeNotation(input,resolve,reserved);
+type FormulaResult=ReturnType<typeof evaluateExpression>&{recognized?:string;operation?:string;identity?:boolean;status?:ClassicalFailure};
+// Capture only complete registered calls with bare names. All other syntax,
+// overloaded types and the reserved imaginary unit use the expression parser.
+const matrixCall=/^\s*(?:([A-Za-z][A-Za-z0-9]*)\s*:=\s*)?(?:(Rank|Det|Determinant|Inverse|Kernel)\s*\(\s*([A-Za-z][A-Za-z0-9]*)|(Solve|Multiply|Add)\s*\(\s*([A-Za-z][A-Za-z0-9]*)\s*,\s*([A-Za-z][A-Za-z0-9]*))\s*\)\s*(=)?\s*$/;
+function ordinary(v?:AlgebraValue):v is AlgebraValue{
+  return v?.kind==='matrix'&&!v.formal&&!v.owner&&!v.algebraic&&!isClassical(v);
+}
+export function evaluateFormula(input:string,domain:'R'|'C'|'Q',resolve:Resolve,restore=false):FormulaResult{
+  const match=input.length<=16384?matrixCall.exec(input):null;
+  if(!match||domain==='C'&&match.includes('i'))return expressionFormula(input,domain,resolve,restore,!!match);
+  const [,name,unary,key,paired,left,right,trailing]=match;
+  const operation=unary??paired;
+  // A worksheet resolver may import an entire geometry value. Keep even
+  // misses local to this one evaluation, including an overload fallback.
+  const values=new Map<string,AlgebraValue|undefined>();
+  const lookup=(id:string)=>{
+    if(!values.has(id))values.set(id,resolve(id));
+    return values.get(id);
+  };
+  const meta={...(name?{name}:{}),recognized:undefined,operation,identity:false};
+  try{
+    const a=lookup(key??left);
+    if(ordinary(a)){
+      const b=paired?lookup(right):undefined;
+      if(!paired||ordinary(b)){
+        const value=paired||a.sparse?matrixOperands(operation,a,b):matrixOperation(operation,a);
+        return {...meta,value};
+      }
+    }
+  }catch(error){
+    if(error instanceof SyntaxError&&!name&&!trailing)return meta;
+    return {...meta,error:error instanceof Error?error.message:'表达式无效'};
+  }
+  return expressionFormula(input,domain,lookup,restore,true);
+}
+function expressionFormula(input:string,domain:'R'|'C'|'Q',resolve:Resolve,restore:boolean,plain:boolean):FormulaResult{
+  const recognized=plain?undefined:calculusNotation(input)??recognizeNotation(input,resolve,reserved);
   const command=recognized??input;
   let operation:string|undefined;
   let classicalInput=false;
@@ -90,6 +126,18 @@ export function evaluateFormula(input:string,domain:'R'|'C'|'Q',resolve:Resolve,
         if(isClassical(value))throw new Error(id+' 暂不支持多元对象, 请使用环与理想中的命令');
         return value;
       };
+    }
+    if(denseCommands.includes(id)&&args.length===(id==='Subtract'?2:1)){
+      const matrices=args.map(arg=>lookup(arg.trim()));
+      if(matrices.every(v=>v?.kind==='matrix'&&!v.sparse&&!v.formal&&!v.owner))
+        return matrixOperation(id,matrices[0]!,matrices[1]);
+    }
+    if(plain&&!(domain==='C'&&args.includes('i'))){
+      const a=lookup(args[0]);
+      if(a?.kind==='matrix'&&!a.formal&&!a.owner){
+        if(args.length===1&&!a.sparse)return matrixOperation(id,a);
+        if(a.sparse||lookup(args[1])?.kind==='matrix')return linearOperation(id,args,lookup);
+      }
     }
     if(id==='Partial'&&args.length){
       const source=lookup(args[0]);

@@ -5,8 +5,10 @@ import {unitShell} from './ellipsoid-preview.ts';
 import {isAlgebraicEquation} from './equations.ts';
 import {integerPullback} from './form-factors-integer.ts';
 import {oversizedCoefficient} from './ideal.ts';
+import {checkedPoint} from './support-residual.ts';
 import {coefficient,gcd,multiply,plus,times,type Polynomial,type Rational as Q} from './polynomial.ts';
 import {compare,difference,divide,encode,negate,one,zero} from './roots.ts';
+import {definitePreview,exactNormal,type Star} from './surface-definite.ts';
 
 const axes=[0,1,2];
 // C(12+3,3) covers every ordinary homogeneous layer. Higher degrees
@@ -71,14 +73,19 @@ function complete(f:Polynomial,free:number[],degree:number,rows:Row[]):Chart|und
   }
 }
 
-function recover(input:Equation){
+function compact(input:Equation){
   // A high-degree lift can have thousands of terms or be deliberately
   // deferred. The caller first tries the standard compact world chart.
   if(input.degree>12&&input.frame)return;
-  if(input.terms.length>compactTerms||isAlgebraicEquation(input)||input.terms.some(t=>t.coefficient.length>1024))return;
+  // A tiny rational level is added to a unit coefficient during a
+  // barycentric lift. Bound the numerator and denominator separately.
+  if(input.terms.length>compactTerms||isAlgebraicEquation(input)||
+    input.terms.some(t=>t.coefficient.length>1024&&t.coefficient.split('/').some(x=>x.length>1024)))return;
   // A bounded integer shear avoids expanding products of four rational
   // linear forms for interactive low-degree tetrahedral previews.
-  const e=input.frame?integerPullback(input,inverseFrame(input.frame),{left:8192,maxTerms:compactTerms}):input;
+  return input.frame?integerPullback(input,inverseFrame(input.frame),{left:8192,maxTerms:compactTerms}):input;
+}
+function recover(e:Equation){
   // Avoid even the rational conversion on generic world forms.
   if(!axes.some(i=>e.terms.some(t=>t.powers[i]===2)&&e.terms.every(t=>
     t.powers[i]<2||t.powers[i]===2&&t.powers[3]===e.degree-2)))return;
@@ -210,20 +217,54 @@ function value(terms:Shift[],[x,y,z]:number[]){
   for(const t of terms)total+=t.value*x**t.p*y**t.q*z**t.r;
   return total;
 }
-function mesh(rows:Row[],origin:Q[],terms:Shift[][],scales:Q[],radius:number,n:number):SampledMap|undefined{
-  const center=displayPosition(origin),orientation=sign(rows[0].weight);
+function triangular(input:Equation,rows:Row[],origin:Q[],terms:Shift[][],scales:Q[]):Star{
+  if(terms.some(row=>row.some(t=>!Number.isFinite(t.value)||!t.value)))throw new Error(precision);
+  function position(direction:number[]){
+    const t=[0,0,0];
+    for(const {axis} of rows)t[axis]=direction[axis]+value(terms[axis],t);
+    return t;
+  }
+  function gradient(t:number[],direction:number[],bounds:number[]){
+    const u=t.map((x,i)=>x-value(terms[i],t));
+    if(!(Math.abs(u[0]**2+u[1]**2+u[2]**2-1)<1e-7-32*Number.EPSILON)||u.some((x,i)=>Math.abs(x-direction[i])>5e-8))
+      throw new Error(precision);
+    // The original gradient is a positive multiple of
+    // sign(level)*diag(1/s)*(I-DH)^T*u.
+    const g=u.slice(),[x,y,z]=t;
+    const magnitude=t.map((v,i)=>terms[i].reduce((s,a)=>s+Math.abs(a.value*x**a.p*y**a.q*z**a.r),Math.abs(v)));
+    for(const i of axes)bounds[i]=magnitude[i];
+    function add(i:number,j:number,d:number){
+      g[j]-=u[i]*d;
+      bounds[j]+=magnitude[i]*Math.abs(d);
+    }
+    for(const i of axes)for(const {p,q,r,value:a} of terms[i]){
+      if(p)add(i,0,a*p*x**(p-1)*y**q*z**r);
+      if(q)add(i,1,a*q*x**p*y**(q-1)*z**r);
+      if(r)add(i,2,a*r*x**p*y**q*z**(r-1));
+    }
+    return g;
+  }
+  let raw:{p:readonly number[];c:Q}[]|undefined;
+  function exact(x:Q[]){
+    raw??=input.terms.map(t=>({p:t.powers,c:coefficient(t.coefficient)}));
+    return exactNormal(raw,x);
+  }
+  return {origin,scales,orientation:sign(rows[0].weight),position,gradient,exact};
+}
+
+function mesh({origin,orientation,scales,position,gradient,exact}:Star,radius:number,n:number):SampledMap|undefined{
+  const center=displayPosition(origin);
   const scale=scales.map(axisScale);
-  if(axes.some(j=>!(scale[j].unit*scale[j].mantissa>32*Number.EPSILON*Math.abs(center[j]))||
-    terms[j].some(t=>!Number.isFinite(t.value)||!t.value)))throw new Error(precision);
+  if(axes.some(j=>!(scale[j].unit*scale[j].mantissa>32*Number.EPSILON*Math.abs(center[j]))))throw new Error(precision);
   const delta=center.map((x,i)=>{
     const d=difference(binary(x),origin[i]);
     return d[0]?sign(d)*root(divide(square(d),scales[i])):0;
   });
   const local=(x:number,j:number)=>x/scale[j].unit/scale[j].mantissa;
   const vertices:number[]=[],normals:number[]=[];
+  let remaining=256;
   const {indices}=unitShell(n,false,orientation,direction=>{
-    const t=[0,0,0];
-    for(const {axis} of rows)t[axis]=direction[axis]+value(terms[axis],t);
+    const t=position(direction);
     const index=vertices.length/3;
     for(const j of axes){
       const x=center[j]+scale[j].unit*(scale[j].mantissa*(t[j]-delta[j]));
@@ -231,16 +272,17 @@ function mesh(rows:Row[],origin:Q[],terms:Shift[][],scales:Q[],radius:number,n:n
       vertices.push(x);
       t[j]=local(x-center[j],j)+delta[j];
     }
-    const u=t.map((x,i)=>x-value(terms[i],t));
-    if(!(Math.abs(u[0]**2+u[1]**2+u[2]**2-1)<1e-7-32*Number.EPSILON)||u.some((x,i)=>Math.abs(x-direction[i])>5e-8))
-      throw new Error(precision);
-    // The original gradient is a positive multiple of
-    // sign(level)*diag(1/s)*(I-DH)^T*u.
-    const g=u.slice(),[x,y,z]=t;
-    for(const i of axes)for(const {p,q,r,value:a} of terms[i]){
-      if(p)g[0]-=u[i]*a*p*x**(p-1)*y**q*z**r;
-      if(q)g[1]-=u[i]*a*q*x**p*y**(q-1)*z**r;
-      if(r)g[2]-=u[i]*a*r*x**p*y**q*z**(r-1);
+    const bounds=[0,0,0],g=gradient(t,direction,bounds);
+    // Compare the absolute summands and the result in world units.
+    // Cancellation on a thin axis may dominate the entire direction.
+    // A structurally zero thin component does not count against it.
+    if(bounds.some((v,i)=>v>2**18*Math.abs(g[i]))){
+      const peak=(v:number[])=>Math.max(...v.map((x,i)=>Math.log2(Math.abs(x))-scale[i].exponent));
+      if(peak(bounds)>peak(g)+18){
+        if(--remaining<0)throw new Error(precision);
+        normals.push(...exact(vertices.slice(-3).map(binary)));
+        return index;
+      }
     }
     for(const v of worldDirection(g,scale))normals.push(orientation*v);
     return index;
@@ -257,29 +299,38 @@ function mesh(rows:Row[],origin:Q[],terms:Shift[][],scales:Q[],radius:number,n:n
     if(!(orientation*(X*radial(0)+Y*radial(1)+Z*radial(2))>0))return;
     const normal=(j:number)=>normals[a+j]+normals[b+j]+normals[c+j];
     const face=worldDirection([X,Y,Z],scale);
-    if(!(face[0]*normal(0)+face[1]*normal(1)+face[2]*normal(2)>0))return;
+    if(!(face[0]*normal(0)+face[1]*normal(1)+face[2]*normal(2)>0)){
+      // The exact derivative resolved a different side of the thin
+      // shell. A coarser grid cannot repair the rounded positions.
+      if(remaining<256)throw new Error(precision);
+      return;
+    }
   }
   return {vertices,indices,normals,preserveVertexPrecision:true,coverage:{status:'verified',unresolved:0}};
 }
 
 export function triangularPreview(e:Equation,radius:number,n:number):SampledMap|undefined{
   if(e.degree<4||e.degree%2||e.degree>64||!Number.isSafeInteger(n)||n<2||n>(e.degree>12?160:256))return;
-  let chart,local,r;
+  let chart,local,r,input;
   try{
-    chart=recover(e);
-    if(!chart)return;
-    local=translate(chart,e.degree/2);
+    input=compact(e);
+    if(!input)return;
+    chart=recover(input);
+    if(chart)local=translate(chart,e.degree/2);
     r=boxRadius(radius);
   }catch{return;}
+  if(!chart||!local){
+    const result=definitePreview(input,r,n);
+    return result&&'position' in result?mesh(result,radius,n):result;
+  }
   const {center,offsets}=local;
   if(!chart.level[0]){
     if(center.some(x=>compare(abs(x),r)>0n))throw new Error('孤立实点位于显示范围外');
-    const point=displayPosition(center);
-    if(center.some((q,i)=>q[0]&&!point[i]))throw new Error(precision);
+    const point=checkedPoint(input,center,chart.rows.map(t=>t.weight));
     return {vertices:[],normals:[],indices:[],isolated:[point],coverage:{status:'verified',unresolved:0}};
   }
   if(sign(chart.level)!==sign(chart.rows[0].weight))throw new Error('当前仿射片内没有实点');
   if(n*n*offsets.reduce((s,row)=>s+row.length,0)>1_000_000)return;
   const shell=normalized(chart,center,offsets,r);
-  if(shell)return mesh(chart.rows,center,shell.terms,shell.scales,radius,n);
+  if(shell)return mesh(triangular(input,chart.rows,center,shell.terms,shell.scales),radius,n);
 }

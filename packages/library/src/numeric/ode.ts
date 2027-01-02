@@ -1,11 +1,11 @@
 import type {NumericCertificate,NumericMode,OdeSolverMode} from '@projective3d/contracts';
-import {dd,ddAdd,ddSub,type DD,ScalarPool} from './dd.ts';
+import {dd,ddAdd,ddSub,type DD,ScalarPool,ScalarRangeError} from './dd.ts';
 import {numericCertificate} from './certificate.ts';
 import {JetBasis,JetWorkspace,evaluateDegree} from './jet-nd.ts';
 import type {JetProgram} from './jet-program.ts';
 import {TaylorFlow} from './taylor-series.ts';
 import {solveAffine} from './validated-affine.ts';
-import {regularized,solveContractive} from './validated-nonlinear.ts';
+import {regularized,solveContractive,solveStiff} from './validated-nonlinear.ts';
 import {ChartAmbiguityError,initialRadii,prepareTaylor,type TaylorEnclosure,type ChartDecision} from './validated-taylor.ts';
 import type {FlowChart} from '../riemannian/flow-types.ts';
 
@@ -61,7 +61,9 @@ export interface OdeOptions {
    * validate:true. Start at the unique orthogonal feet of this box, with
    * velocity and parallel vectors projected into their tangent spaces. */
   readonly initialRadii?:readonly number[];
-  /** Retry a failed f64 error check in DD. Never replay user step callbacks. */
+  /** Retry a failed f64 error check in DD. A pure analytic auto solve
+   * validates its source constants and trajectory unless validate:false.
+   * Never replay user step callbacks. */
   readonly adaptivePrecision?:boolean;
   readonly mode?:NumericMode;
   readonly method?:OdeSolverMode;
@@ -756,6 +758,9 @@ class Integration implements DenseStep {
 }
 
 export class OdeSolver {
+  solveStiff(problem:OdeProblem,options?:Parameters<typeof solveStiff>[1]){
+    return solveStiff(problem,options);
+  }
   solveContractive(problem:OdeProblem,options?:Parameters<typeof solveContractive>[1]){
     return solveContractive(problem,options);
   }
@@ -776,12 +781,33 @@ export class OdeSolver {
       throw new RangeError('微分方程输入或输出维数不匹配');
     const mode=options.interactive?'f64':options.mode??'f64';
     const {initialRadii:raw,...settings}=options;
-    if(raw!==undefined&&!settings.validate)throw new RangeError('初值区间需要启用区间验证');
-    options={...settings,initialRadii:initialRadii(raw,n)};
-    const validation=options.validate?prepareTaylor(problem,options):undefined;
-    const nominal=validation?.nominal?{...problem,initial:validation.nominal}:problem;
+    const retry=!!(program&&options.adaptivePrecision&&!options.interactive&&!options.onStep&&!options.path&&
+      !problem.metric&&!problem.transition&&!problem.project&&!problem.residual&&!problem.invariant&&
+      !problem.acceptSpan&&!problem.rechart&&(!options.method||options.method==='auto'));
+    const adaptive=retry&&!problem.chartPrograms&&!problem.validationAtlas&&!problem.validationChart;
+    if(raw!==undefined&&!(settings.validate??adaptive))throw new RangeError('初值区间需要启用区间验证');
+    options={...settings,validate:options.validate??adaptive,initialRadii:initialRadii(raw,n)};
+    const validation=options.validate?prepareTaylor(problem,options,adaptive):undefined;
+    const nominal=validation?.snapshot?{...problem,...validation.snapshot}:
+      validation?.nominal?{...problem,initial:validation.nominal}:problem;
+    // Both trials use the same validation snapshot and the same mutable
+    // work budget. A true pole must still fail the DD or interval check.
+    if(mode==='f64'&&retry&&!validation?.elevated){
+      try{
+        const result=this.integrate(nominal,options,mode,validation);
+        if(result.certificate.certified)return result;
+      }catch(error){
+        if(!(error instanceof ScalarRangeError))throw error;
+      }
+    }
+    return this.integrate(nominal,options,retry?'dd':mode,validation);
+  }
+
+  private integrate(nominal:OdeProblem,options:OdeOptions,mode:NumericMode,
+    validation:ReturnType<typeof prepareTaylor>|undefined):OdeResult{
+    const {program}=nominal,n=nominal.initial.length;
     const choice=options.interactive?'dopri5':options.method??'auto';
-    const method=choice==='auto'?(mode==='f64'?'dopri5':program&&!problem.project?'taylor-ad':'dop853'):choice;
+    const method=choice==='auto'?(mode==='f64'?'dopri5':program&&!nominal.project?'taylor-ad':'dop853'):choice;
     if ((method==='taylor-ad'&&(mode!=='dd'||!program))||(method==='dopri5'&&mode!=='f64'))
       throw new RangeError('积分算法与精度模式或微分方程不兼容');
     if (options.order!==undefined&&(!Number.isInteger(options.order)||options.order<20||options.order>26))
@@ -808,11 +834,6 @@ export class OdeSolver {
     const certificate=options.interactive?
       {tier:'preview-only' as const,mode,residual:fine.drift,errorBound:bound,certified:false}:
       {...numericCertificate(mode,fine.drift,bound,Math.min(1e-9,rtol*(mode==='f64'?10:100))),errorKind:'estimate' as const};
-    if(program&&!certificate.certified&&mode==='f64'&&options.adaptivePrecision&&!options.interactive&&
-      !options.onStep&&!options.path&&!problem.metric&&!problem.transition&&!problem.project&&
-      !problem.residual&&!problem.invariant&&!problem.acceptSpan&&
-      (!options.method||options.method==='auto'))
-      return this.solve(problem,{...options,mode:'dd',adaptivePrecision:false});
     return {state,method,certificate,...enclosure&&{enclosure},
       end:enclosure?{...enclosure.end}:fine.pool.read(fine.time),termination:fine.termination,
       chart:fine.chart,steps:fine.steps,rejected:fine.rejected,resets:fine.resets,

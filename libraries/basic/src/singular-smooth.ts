@@ -1,4 +1,5 @@
 import type {Polynomial,Ring} from '@projective3d/library';
+import {compressedReduction} from './singular-smooth-grid.ts';
 
 // A good reduction of a ternary form. The prime 1009 is larger than
 // all interpolation grids used here. Every intermediate modular sum or
@@ -71,7 +72,8 @@ function interpolate(r:Ring,values:number[]){
 // excludes a projective singularity in characteristic zero, and two
 // plane components over the algebraic closure would intersect.
 export function smoothReduction(r:Ring,f:Polynomial,d:number){
-  if(r.names.length!==3||d<2||d>16)return;
+  if(d>16)return compressedReduction(r,f,d);
+  if(r.names.length!==3||d<2)return;
   const m=d-1,n=m*m+1;
   const terms:{powers:number[];c:number}[]=[];
   for(const {powers,value:[a,b]} of f.values()){

@@ -130,7 +130,7 @@ const definitions:readonly ToolDescriptor[]=[
   {id:'IntersectLineCircle',label:'交点(线与圆)',description:'选择直线和圆, 再指定分支 1 或 2. 横截圆平面时至多一个交点, 使用分支 1.',group:'intersection',kind:'point',inputs:['line','circle'],scalars:1,command:'Intersect'},
   {id:'IntersectSpherePlane',label:'交圆(球与面)',description:'选择球和平面, 创建它们的非退化交圆. 非实圆保留数学定义.',group:'intersection',kind:'circle',inputs:['sphere','plane'],command:'Intersect'},
   {id:'IntersectSpheres',label:'交圆(两球)',description:'选择两个球, 作两球在有限空间中的交圆 (不含无穷远处的共同绝对二次曲线).',group:'intersection',kind:'circle',inputs:['sphere','sphere'],command:'Intersect'},
-  {id:'EllipticQuartic',label:'椭圆四次曲线',group:'twistedCubic',kind:'curve',inputs:Array(8).fill('point'),command:'EllipticQuartic',description:'选择八个独立约束二次曲面的点, 或直接选择两个二次曲面, 构造光滑交线.'},
+  {id:'EllipticQuartic',label:'椭圆四次曲线',group:'ellipticQuartic',kind:'curve',inputs:Array(8).fill('point'),command:'EllipticQuartic',description:'选择八个独立约束二次曲面的点, 或直接选择两个二次曲面, 构造光滑交线.'},
   {id:'QuadricPoints',label:'九点二次曲面',group:'quadric',kind:'quadric',inputs:Array(9).fill('point'),command:'Quadric'},
   {id:'QuadricLines',label:'三异面线二次曲面',group:'quadric',kind:'quadric',inputs:['line','line','line'],command:'Quadric'},
   {id:'Midpoint',label:'中点',group:'point',kind:'point',inputs:['point','point'],command:'Midpoint'},
@@ -168,7 +168,7 @@ const descriptions:Record<string,string>={
   PerpendicularPlanePointLine:'选择一点和直线, 创建过该点且垂直于直线的平面.',PerpendicularPlaneLinePlane:'选择直线和平面, 创建包含该线且垂直于原面的平面. 原线已垂直原面时不唯一.',ParallelPlane:'选择一点和平面, 创建过该点且平行于原面的平面.',Tetrahedron:'依次选择四个不共面的点, 创建四面体及其棱面.',
 };
 export const tools:readonly ToolDescriptor[]=definitions.map(t=>({...t,label:names[t.id]??t.label,description:descriptions[t.id]??t.description}));
-export const kindNames:Record<ObjectKind,string>={metric:'度量',tensor:'张量',movingFrame:'移动标架',kleinQuadric:'Klein 二次超曲面',lieSphere:'定向球',sphereFamily:'球族',lineFamily:'直线族',projectiveMap:'射影变换',isoconjugation:'等度共轭',list:'列表',matrix:'矩阵',vector:'向量',point:'点',line:'直线',segment:'线段',plane:'平面',sphere:'球',quadric:'二次曲面',circle:'圆',curve:'曲线',surface:'曲面',scalar:'标量',pointSet:'交点集',triangle:'三角形',polygon:'多边形',tetrahedron:'四面体',pentahedron:'完全五面体'};
+export const kindNames:Record<ObjectKind,string>={metric:'度量',tensor:'张量',movingFrame:'移动标架',kleinQuadric:'Klein 二次超曲面',lieSphere:'定向球',quadricSystem:'二次曲面系',sphereFamily:'球族',lineFamily:'直线族',projectiveMap:'射影变换',isoconjugation:'等度共轭',list:'列表',matrix:'矩阵',vector:'向量',point:'点',line:'直线',segment:'线段',plane:'平面',sphere:'球',quadric:'二次曲面',circle:'圆',curve:'曲线',surface:'曲面',scalar:'标量',pointSet:'交点集',triangle:'三角形',polygon:'多边形',tetrahedron:'四面体',pentahedron:'完全五面体'};
 export const toolSignature=(t:ToolDescriptor)=>t.inputs.map(k=>'['+kindNames[k]+']').concat(Array.from({length:t.scalars??0},(_,i)=>['Curve','Surface'].includes(t.id)&&i<3?'[表达式]':'[数值]')).join(', ');
 const coreById=new Map(tools.map(tool=>[tool.id,tool]));
 export const descriptor=(id:string)=>coreById.get(id);
@@ -195,7 +195,10 @@ export function orderedInputs(tool:ToolDescriptor,definitions:readonly Pick<Cons
     return definitions.every((d,i)=>i===0?d.kind===tool.inputs[i]:compatibleKind(d.kind,tool.inputs[i]))?definitions.map(d=>d.id):null;
   // Map anchors and five-point frames are ordered. Never try to permute up
   // to fourteen point slots when an invalid element is entered.
-  if(tool.projectiveRelation||tool.command==='Image'||tool.command==='Preimage')
+  // A single curve or pencil and its geometric arguments have disjoint
+  // kinds. Keep point order, but allow the carrier to be picked last.
+  const mixedCarrier=/^Quartic/.test(tool.id)&&['curve','quadricSystem'].includes(tool.inputs[0])&&tool.inputs.length>1;
+  if(tool.projectiveRelation&&!mixedCarrier||tool.command==='Image'||tool.command==='Preimage')
     return definitions.every((d,i)=>compatibleKind(d.kind,tool.inputs[i]))?definitions.map(d=>d.id):null;
   if(/^(Bary)?(ProjectiveMap|SemilinearMap)$/.test(tool.command))
     return definitions.every((d,i)=>d.kind===tool.inputs[i])?definitions.map(d=>d.id):null;

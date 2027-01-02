@@ -33,7 +33,12 @@ export function univariate(p:P,index:number){
   const row:Poly=[];
   for(const t of p.values()){
     if(t.powers.some((n,i)=>n&&i!==index))throw new Error('仍有其它变量');
-    const n=t.powers[index];while(row.length<=n)row.push(zero);
+    const n=t.powers[index];
+    // Sparse exponents are safe integers, not dense array lengths.
+    // Budget one native-width reference per coefficient, including gaps.
+    if(!Number.isSafeInteger(n)||n<0||n>=mathLimits.requestBytes/8)
+      throw new Error('稠密单变量系数表超出预算');
+    while(row.length<=n)row.push(zero);
     row[n]=t.value;
   }
   return trim(row);
@@ -42,6 +47,7 @@ export function univariate(p:P,index:number){
 type MonomialOrder='lex'|'grevlex';
 const newBudget=(shared=false)=>({remaining:550000,shared});
 let requestBudget:ReturnType<typeof newBudget>|undefined;
+export const ringBudgetActive=()=>!!requestBudget;
 // One synchronous algebra request can change variables or construct many
 // independent auxiliary rings. Nested helpers must not reset its meter.
 export function withRingBudget<T>(fn:()=>T):T{
@@ -90,7 +96,7 @@ export class Ring{
   }
   private charge(n:number){this.spend(n+1);}
   private read(source:string,ids:string[]){
-    if(!this.budget.shared)return parseTerms(source,ids);
+    if(!this.budget.shared&&this.degree!==Number.MAX_SAFE_INTEGER)return parseTerms(source,ids);
     const meter={products:0,peakTerms:0,inputExponent:0,coefficientBits:0};
     // Stop *before* a product would exceed the request budget. The parser
     // records attempted products even on a syntax or arithmetic failure.
@@ -288,8 +294,44 @@ export class Ring{
     work.degree=512;
     return work;
   }
+  // Opt in only for sparse polynomial arithmetic and Groebner bases.
+  // The parser and products enforce a safe *total* degree. Forks for
+  // other algorithms retain their own limits; no dense array is sized
+  // by an exponent in this path.
+  sparseBasisRing(priority?:readonly number[]):Ring{
+    const work=this.fork(this.names);
+    work.degree=Number.MAX_SAFE_INTEGER;
+    // Permute the tie break only, keeping the public coordinate order.
+    // An affine graph can then eliminate its output instead of expanding
+    // the millionth power of an input into a dense translated polynomial.
+    if(priority){
+      if(this.monomialOrder!=='grevlex'||priority.length!==this.names.length||
+          new Set(priority).size!==priority.length||
+          priority.some(i=>!Number.isInteger(i)||i<0||i>=this.names.length))
+        throw new Error('分次序的变量排列无效');
+      const reverse=Array.from(priority).reverse();
+      work.order=(a,b)=>{
+        const d=total(b)-total(a);
+        if(d)return d;
+        for(const i of reverse)if(a.powers[i]!==b.powers[i])return a.powers[i]-b.powers[i];
+        return 0;
+      };
+    }
+    return work;
+  }
+  // In a translated graph, compare output exponents before *all*
+  // parameter exponents without permuting the public coordinate slots.
+  sparseGraphRing(outputs:ReadonlySet<number>):Ring{
+    const work=this.fork(this.names,'lex').sparseBasisRing();
+    const order=this.names.map((_,i)=>i).sort((a,b)=>Number(outputs.has(b))-Number(outputs.has(a)));
+    work.order=(a,b)=>{
+      for(const i of order)if(a.powers[i]!==b.powers[i])return b.powers[i]-a.powers[i];
+      return 0;
+    };
+    return work;
+  }
   subresultants(f:P,g:P,i=0):P[]{
-    return signedSubresultants(this.eliminationRing(),f,g,i,this.degree,oversizedCoefficient);
+    return signedSubresultants(this.eliminationRing(),f,g,i,Math.min(this.degree,512),oversizedCoefficient);
   }
   resultant(f:P,g:P,i=0):P{
     return this.subresultants(f,g,i)[0];

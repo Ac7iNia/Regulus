@@ -472,8 +472,8 @@ export function bindLinear(text:string,definitions:readonly Definition[],aliases
   if(!required&&!special&&!refs.some(d=>d.kind==='vector'||d.kind==='matrix'||isEquation(d.kind))&&!/@\d+-@\d+/.test(bound))return;
   const signature=refs.map(d=>{
     if(d.kind!=='list')return code.get(d.kind)??'?';
-    const kind=d.tool.name.startsWith('SingularPoints')?'point':
-      /^(TropePlanes|(?:Fano)?TritangentPlanes)$/.test(d.tool.name)?'matrix':d.parameters.scalars?.[1] as Atom;
+    const kind=/^(SingularPoints|QuarticTorsionPoints|Quartic(?:Cayley|Contact|Sign)Octad|NetCayleyOctad|CayleyOctadPoints)/.test(d.tool.name)?'point':
+      /^(TropePlanes|Quartic(?:ProjectiveAutomorphisms|SymmetryPlanes)(?:Curve|QuadricSystem)|(?:Fano)?TritangentPlanes)$/.test(d.tool.name)?'matrix':d.parameters.scalars?.[1] as Atom;
     if(!atomKinds.includes(kind))throw new Error('无法识别列表的元素类型');
     return kind[0].toUpperCase();
   }).join('')||'_';

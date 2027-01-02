@@ -8,7 +8,7 @@ import {separableChart} from './singular-chart.ts';
 import {algebraicLocal,rationalLocal} from './singular-quotient.ts';
 import {separatedOrders} from './singular-basis.ts';
 import {criticalOrder} from './singular-jets.ts';
-import {smoothSpaceBranches} from './singular-space.ts';
+import {regularSpaceCone,smoothSpaceBranches} from './singular-space.ts';
 
 type Classification=NonNullable<GeometryValue['singularity']>&{multiplicity?:number};
 // Bound supplementary chart work after another certificate has already
@@ -16,7 +16,7 @@ type Classification=NonNullable<GeometryValue['singularity']>&{multiplicity?:num
 const supplementaryWork=8192;
 
 function spaceCone(r:Ring,forms:P[],out:Classification,branchBudget:number){
-  const cone=tangentCone(r,forms,['0','0','0'],false);
+  const cone=regularSpaceCone(r,forms)??tangentCone(r,forms,['0','0','0'],false);
   const m=out.multiplicity=cone.multiplicity;
   if(m<=branchBudget)try{
     if(smoothSpaceBranches(r,forms,cone.forms,m,out))return;
@@ -188,7 +188,10 @@ function refine(f:Equation,g:Equation|undefined,point:HomogeneousInput,out:Class
   const index=forms.findLastIndex(a=>order(a)===1);
   if(index<0)return;
   const a=forms[index],i=ring.names.findIndex((_,j)=>axisCoefficient(ring,a,j)[0]!==0n);
-  if(g.degree>1&&f.degree>1)algebraicLocal(r,f,g,point,out);
+  if(g.degree>1&&f.degree>1){
+    algebraicLocal(r,f,g,point,out,branchBudget);
+    if(out.branches!==undefined&&out.contacts)return;
+  }
   for(let n=4;n<=64;n*=2){
     const section=restrictGerm(ring,forms[1-index],a,i,n);
     hypersurface(section.ring,section.form,section.exact,section.exact?64:n,out,branchBudget);

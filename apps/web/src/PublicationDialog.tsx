@@ -4,7 +4,7 @@ import {createViewport,publicationArtBackground,type PublicationInfo,type Viewpo
 import {cameraOptions,type CameraWindow} from './workspaceCameras';
 import type {WorkspaceScene} from './workspaceScene';
 import {composeLabels,layoutLabels,paintLabels} from './publishLabels';
-import {planeSources,planeRaster,planeMarks,type PlaneSource} from './planePublication';
+import {planeSources,infinitySheet,planeRaster,planeMarks,type PlaneSource} from './planePublication';
 import {initialFigure,PublicationLabelSize} from './PublicationLabelSize';
 import {loadFormulaFonts} from './formulaFonts';
 import {drawingSvg,embeddedPng} from './publishDrawing';
@@ -54,11 +54,18 @@ export function PublicationDialog({scene,initial,planes=[],initialPlane,names,pr
   const root=useRef<HTMLDialogElement>(null);
   const sheetLabels=useRef(new Map<string,LabelShifts>());
   const [name,setName]=useState(projectTitle);
-  const [id,select]=useState(initial);
-  const [sheet,setSheet]=useState(initialPlane??'');
-  const plane=planes.includes(sheet)?sheet:'';
+  // The auxiliary window keeps the last drawing pane active for tools.
+  // Prefer the explicit publication target and keep a real camera for 3D.
+  let infinityId='projective-ball';
+  while(planes.includes(infinityId))infinityId+='-';
+  const initialInfinity=initial==='projective-ball';
+  const [id,select]=useState(initialInfinity?'view':initial);
+  const [sheet,setSheet]=useState(initialInfinity?infinityId:initialPlane??'');
+  const plane=sheet===infinityId||planes.includes(sheet)?sheet:'';
   const sources=planeSources(scene);
-  const read=()=>plane?sources.get(plane):undefined;
+  const hasInfinity=useSyncExternalStore(sources.subscribe,()=>!!sources.get(infinitySheet),()=>!!sources.get(infinitySheet));
+  const showInfinity=hasInfinity||plane===infinityId;
+  const read=()=>plane?sources.get(plane===infinityId?infinitySheet:plane):undefined;
   const mounted=useSyncExternalStore(sources.subscribe,read,read);
   const [preferences]=useState(()=>publicationPreferences(()=>window.localStorage));
   const selected=cameras.find(c=>c.id===id),source=scene.get(id);
@@ -87,7 +94,7 @@ export function PublicationDialog({scene,initial,planes=[],initialPlane,names,pr
   const current=temporary?.id===id?temporary:undefined;
   const camera=plane?undefined:detached?current?.view:source;
   const cameraInfo=useSyncExternalStore(camera?.watchPublication??noView,camera?.publicationInfo??emptyInfo,camera?.publicationInfo??emptyInfo);
-  const view=plane?mounted:camera,info=plane?mounted?.info:cameraInfo,key=plane?'plane-'+plane:id;
+  const view=plane?mounted:camera,info=plane?mounted?.info:cameraInfo,key=plane===infinityId?plane:plane?'plane-'+plane:id;
   useLayoutEffect(()=>{
     const el=root.current!;
     el.showModal();return()=>el.close();
@@ -95,9 +102,10 @@ export function PublicationDialog({scene,initial,planes=[],initialPlane,names,pr
   return <dialog className="publication-dialog" ref={root} aria-modal="true" aria-label="渲染" onCancel={close}>
     <header>
       <strong>渲染</strong>
-      <label className="publication-view">视图<select aria-label="渲染视图" disabled={!planes.length} value={plane} onChange={e=>setSheet(e.target.value)}>
+      <label className="publication-view">视图<select aria-label="渲染视图" disabled={!planes.length&&!showInfinity} value={plane} onChange={e=>setSheet(e.target.value)}>
         <option value="">3D</option>
         {planes.map(p=><option key={p} value={p}>平面 {names?.get(p)??p}</option>)}
+        {showInfinity&&<option value={infinityId}>无穷远平面</option>}
       </select></label>
       {!plane&&<label className="publication-camera">机位<select aria-label="导出视图" value={id} onChange={e=>select(e.target.value)}>
         <option value="view">主摄像机</option>

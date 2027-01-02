@@ -2,6 +2,8 @@ import type {IdealSolution} from '@projective3d/contracts';
 import {fraction,plus,times,Ring,univariate as poly,type Rational as Q} from '@projective3d/library';
 
 type Row=Map<number,Q>;
+// Trial order also defines persisted MemberLine indices on a split chart.
+export const chartTrials=[2,-3,4,7] as const;
 const limit=1n<<8192n;
 function checked(q:Q){
   if(q[0]>=limit||q[0]<=-limit||q[1]>=limit)throw new Error('直线商代数系数超出预算');
@@ -83,7 +85,7 @@ export function resolveQuotient(ring:Ring,monomials:number[],variables:number[],
   if(!support)throw new Error('直线商代数的迹配对退化');
   const matrices=variables.map(x=>monomials.map(m=>normal(m+x)));
   const moments=matrices.map(columns=>columns.map(trace));
-  for(const trial of [2,-3,4,7]){
+  for(const trial of chartTrials){
     const weights=variables.map((_,i):Q=>[BigInt(trial)**BigInt(i),1n]);
     const columns=monomials.map((_,j)=>{
       const column:Row=new Map();

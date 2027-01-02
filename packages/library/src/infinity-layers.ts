@@ -6,7 +6,7 @@ import {standardBoxes} from './ag-invariants.ts';
 import {coefficient,type Polynomial as P,type Rational as Q} from './polynomial.ts';
 import {common,decompose,divRem,encode,integerRoot} from './roots.ts';
 import {powerBounds,rational} from './selected-field.ts';
-import {layerLengths,localLengthLayers,localLengthRatios} from './trace-quotient.ts';
+import {gradedRatios,layerLengths,localLengthLayers,localLengthRatios} from './trace-quotient.ts';
 import {transverseFiltration} from './infinity-filtration.ts';
 import {selectedLengthLayers} from './infinity-selected.ts';
 
@@ -224,6 +224,50 @@ function compressedRatios(r:Ring,full:P[],away:P[],previous:P[],length:number,pi
   return localLengthRatios(r,full,away,previous,length);
 }
 
+type LocalPoint=IdealSolution['roots'][number]|NonNullable<IdealSolution['complexRoots']>[number];
+function pointLengths(points:LocalPoint[],bounds:ReturnType<typeof rectangles>[],ratio:ReturnType<typeof localLengthRatios>,
+    pivot:number,selected?:string[],filtration?:{base:number}){
+  const variable=ratio.some(t=>t.powers.some(([i])=>i>=pivot&&i<2));
+  const pending:[LocalPoint,number][]=[];
+  for(const p of points){
+    const exact=variable?('coordinates' in p?p.coordinates:p.exact):Array<string>(2-pivot).fill('0');
+    if(!exact||exact.length!==2-pivot)continue;
+    const coordinates:ExactComplexInput[]=[...Array<string>(pivot).fill('0'),...exact,'0',...selected??[]];
+    for(const box of bounds){
+      const contribution=box.local(ratio,coordinates,filtration?1:p.multiplicity,!!filtration);
+      if(contribution===undefined)continue;
+      const m=contribution+(filtration?.base??0)*p.multiplicity;
+      if(m<p.multiplicity||p.localMultiplicity!==undefined&&p.localMultiplicity!==m)
+        throw new Error('局部长度与截片重数不一致');
+      pending.push([p,m]);break;
+    }
+  }
+  return pending;
+}
+
+// The X=1 chart has only W as a transverse coordinate. A proved W^d
+// generator rules out all off-slice points. Require every coordinate
+// and the total before publishing the optional fast path.
+export function assignGradedInfinity(r:Ring,source:P[],solution:IdealSolution){
+  if(!solution.degree||solution.degree<=128||!solution.supportDegree||solution.nonRealReason)return;
+  try{
+    const degree=solution.degree;
+    return r.optional(250000,()=>{
+      const data=gradedRatios(r,source,2,degree);
+      if(!data)return;
+      const copy={...solution};
+      liftChartPoints(copy);
+      const points=[...copy.roots,...copy.complexRoots??[]];
+      const pending=pointLengths(points,precisions.map(bits=>rectangles(r,bits)),data.ratio,0);
+      if(pending.length!==solution.supportDegree||pending.reduce((n,[,m])=>n+m,0)!==data.length)return;
+      for(const [p,m] of pending)p.localMultiplicity=m;
+      if(copy.complexRoots)solution.complexRoots=copy.complexRoots;
+      solution.projectiveLength=data.length;
+      return true;
+    });
+  }catch(error){if(!(error instanceof Error)||error.constructor!==Error)throw error;}
+}
+
 export function assignInfinityLengths(r:Ring,full:P[],away:P[],previous:P[],pivot:number,
     solution:IdealSolution,length:number,selected?:string[],mode?:'tower'|'extended'){
   const filtration=!selected&&pivot===0&&away.some(constant)&&solution.degree&&solution.supportDegree&&
@@ -248,20 +292,7 @@ export function assignInfinityLengths(r:Ring,full:P[],away:P[],previous:P[],pivo
     }catch{/* A missing complex lift must not suppress other local lengths. */}
   }
   const points=[...solution.roots,...refined??solution.complexRoots??[]];
-  const pending:[typeof points[number],number][]=[];
-  for(const p of points){
-    const exact=variable?('coordinates' in p?p.coordinates:p.exact):Array<string>(2-pivot).fill('0');
-    if(!exact||exact.length!==2-pivot)continue;
-    const coordinates:ExactComplexInput[]=[...Array<string>(pivot).fill('0'),...exact,'0',...selected??[]];
-    for(const box of bounds){
-      const contribution=box.local(ratio,coordinates,filtration?1:p.multiplicity,!!filtration);
-      if(contribution===undefined)continue;
-      const m=contribution+(filtration?.base??0)*p.multiplicity;
-      if(m<p.multiplicity||p.localMultiplicity!==undefined&&p.localMultiplicity!==m)
-        throw new Error('局部长度与截片重数不一致');
-      pending.push([p,m]);break;
-    }
-  }
+  const pending=pointLengths(points,bounds,ratio,pivot,selected,filtration);
   // The auxiliary quotient includes all conjugate embeddings. Only
   // complete matches in the chosen embedding can give the chart total.
   const sum=pending.reduce((n,[,m])=>n+m,0);

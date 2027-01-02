@@ -1,5 +1,5 @@
 import type {ConstructionResult,KernelPort,SampledMap,SurfaceFocus} from '@projective3d/contracts';
-import {implicitPreview,packWeightLift,parameterPreview,screenSurfaceSheets,worldEquation,type ConstructionRegistry} from '@projective3d/library';
+import {implicitPreview,liftedPerturbationCandidate,packWeightLift,parameterPreview,screenSurfaceSheets,worldEquation,type ConstructionRegistry} from '@projective3d/library';
 import type {DetailRequest} from './viewDetail.ts';
 import {publicationGraph} from './publicationGraph.ts';
 
@@ -121,7 +121,7 @@ export function sampleDetail({source,focus,radius,scale,publication=scale>1}:Det
     const n=scale>1?Math.min(cap,Math.max(54,2*Math.ceil(18*Math.sqrt(scale)))):fine?54:36;
     if(d.kind==='surface'&&!publication&&scale===1&&hint&&focus.clip&&!value.split&&!value.approximate&&
         value.equations?.length===1&&value.equations[0].degree>2&&
-        (value.equations[0].degree<=12||!packWeightLift(value.equations[0])?.denseWorld)){
+        (value.equations[0].degree<=12||!liftedPerturbationCandidate(value.equations[0])&&!packWeightLift(value.equations[0])?.denseWorld)){
       try{
         const sheets=screenSurfaceSheets(worldEquation(value.equations[0]),radius,n,focus);
         if(sheets)return visibleSurface({...sheets,samplingRadius:radius},focus);

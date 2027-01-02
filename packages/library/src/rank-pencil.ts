@@ -1,6 +1,8 @@
-import {gcd,type Rational as Q} from './polynomial.ts';
-import {trim,type Poly} from './roots.ts';
+import {mathLimits} from '@projective3d/contracts';
+import {fraction,gcd,type Rational as Q} from './polynomial.ts';
+import {common,one,quotient,trim,type Poly} from './roots.ts';
 import {regularLevels} from './rank-repeated.ts';
+import {certify,relation} from './dense-orbit.ts';
 
 const maximum=1n<<4096n;
 function checked(x:bigint){
@@ -77,6 +79,39 @@ function regularDet(rows:bigint[][]){
   return regularLevels(rows,det);
 }
 
+// After constant reduction, a full leading block is d*I. For a
+// square-free annihilator K is diagonalizable over C. In that case
+// each root loses exactly its characteristic multiplicity. For a
+// defective matrix the old quotient-ring calculation is still needed.
+function orbitLevels(work:bigint[][],n:number){
+  const d=work[0][0];
+  if(!d||work.some((row,i)=>row[i]!==d))return;
+  const c=work.reduce((s,row)=>row.slice(n).reduce(gcd,s),d),h=d/c;
+  const k=work.map(row=>row.slice(n).map(x=>-x/c));
+  let bits=1;
+  for(const row of k)for(const x of row)if(x)bits=Math.max(bits,x.toString(2).length);
+  const max=Math.floor(mathLimits.matrixExtendedWorkLimit/(n**3*Math.ceil(bits/128)))-2;
+  if(max<1||h.toString(2).length*n>4096)return;
+  const p=relation(k,Math.min(max,n));
+  if(!p)return;
+  const poly=(q:bigint[]):Poly=>q.map((v,j)=>fraction(v,h**BigInt(j))).reverse();
+  const annihilator=poly(p);
+  const derivative=annihilator.slice(1).map(([a,b],i)=>fraction(a*BigInt(i+1),b));
+  if(common(annihilator,derivative).length>1)return;
+  const unit=work.map((_,i)=>work.map((_,j)=>BigInt(i===j)));
+  const cert=certify(unit,k,unit,1n,p,false);
+  if(!cert)return;
+  const levels=Array<Poly>(n).fill([one]);
+  let f=poly(cert.character),part=annihilator;
+  for(let j=n-1;j>=0&&f.length>1;j--){
+    if(part.length<=1)return;
+    levels[j]=part;
+    f=quotient(f,part);
+    if(f.length>1)part=common(f,part);
+  }
+  return levels;
+}
+
 export function preparePencil(rows:Poly[][],width:number){
   const m=rows.length;
   if(Math.min(m,width)<6||m*width*Math.min(m,width)>2_100_000)return;
@@ -88,10 +123,11 @@ export function preparePencil(rows:Poly[][],width:number){
   if(entries<4*Math.min(m,width))return;
   const input=rows.map(row=>clear(row,width)),work=input.map(row=>row.slice());
   const infinity=reduce(work,width);
-  let levels:Poly[]|undefined;
+  let levels=m===width&&m>=12&&infinity===m&&
+    work.reduce((s,row)=>s+row.filter(Boolean).length,0)>6*m?orbitLevels(work,m):undefined;
   // The bound also bounds all intermediate minors of the sampled integer
   // matrices by Hadamard's inequality. Avoid interpolation on sparse forms.
-  if(m===width&&m<=64&&input.every(row=>row.every(x=>x>-(1n<<36n)&&x<1n<<36n))&&
+  if(!levels&&m===width&&m<=64&&input.every(row=>row.every(x=>x>-(1n<<36n)&&x<1n<<36n))&&
     work.reduce((s,row)=>s+row.filter(Boolean).length,0)>6*m)levels=regularDet(input);
   const reduced=work.map(row=>{
     const content=row.reduce(gcd,0n);

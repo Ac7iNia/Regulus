@@ -74,6 +74,39 @@ fn subsets(n: usize) -> impl Iterator<Item = Vec<usize>> {
 }
 
 pub(in crate::algebraic) fn selected_factor(f: &[Q], lo: &Q, hi: &Q) -> Option<Poly> {
+    factor_with_probes(f, lo, hi, false)
+}
+
+// Called only to certify the entire existing chart. Do not introduce a
+// new selected component if the original embedding was unresolved.
+pub(in crate::algebraic) fn prove_irreducible(f: &[Q], lo: &Q, hi: &Q) -> bool {
+    factor_with_probes(f, lo, hi, true).as_deref() == Some(f)
+}
+
+// A square-free polynomial has finitely many bad primes. Charge both
+// trial division and the Berlekamp split before probing. Across each
+// fixed vector the component degrees sum to n, so at most O(p*n^2)
+// coefficient operations suffice per vector. The meter also keeps p
+// small enough that products of modular digits fit in i64.
+fn next_prime(candidate: &mut i64, n: usize, work: &mut usize) -> Option<i64> {
+    'search: loop {
+        let p = *candidate;
+        *candidate += 2;
+        *work = work.checked_sub(1)?;
+        let mut j = 3;
+        while j * j <= p {
+            *work = work.checked_sub(1)?;
+            if p % j == 0 {
+                continue 'search;
+            }
+            j += 2;
+        }
+        *work = work.checked_sub(n.pow(3).checked_mul(p as usize)?)?;
+        return Some(p);
+    }
+}
+
+fn factor_with_probes(f: &[Q], lo: &Q, hi: &Q, exhaustive: bool) -> Option<Poly> {
     let n = f.len().checked_sub(1)?;
     if n == 0 || n > crate::algebraic::EXTENDED_LIMIT {
         return None;
@@ -91,7 +124,14 @@ pub(in crate::algebraic) fn selected_factor(f: &[Q], lo: &Q, hi: &Q) -> Option<P
     let mut good = 0;
     let mut count = usize::MAX;
     let height = max.bits() + lead.bits();
-    for p in primes(height > 256) {
+    let mut work = 16_000_000usize;
+    let mut preferred = primes(height > 256);
+    let mut candidate = 3;
+    while let Some(p) = if exhaustive {
+        next_prime(&mut candidate, n, &mut work)
+    } else {
+        preferred.next()
+    } {
         // Require both the polynomial and its derivative to retain degree.
         if n % p as usize == 0 {
             continue;
@@ -133,7 +173,6 @@ pub(in crate::algebraic) fn selected_factor(f: &[Q], lo: &Q, hi: &Q) -> Option<P
     let mut current = poly.clone();
     let mut indices: Vec<_> = (0..count).collect();
     let mut remaining = 65536usize;
-    let mut work = 16_000_000usize;
     for height in early.into_iter().chain([bits]) {
         let cost = (n * n) as u64 * (height / p.ilog2() as u64 + 1) * height.div_ceil(1024);
         work = work.checked_sub(usize::try_from(cost).ok()?)?;

@@ -358,7 +358,7 @@ export function WorkspaceHeader({onExchange,editActions,onNew,onGrace,onStartup,
           {onDependencyWindow&&<button className="menu-item" title="对象依赖图" disabled={dragging} aria-pressed={dependencies} onClick={onDependencyWindow}>
             <Icon name="dependencies"/>{dependencies?'关闭依赖窗口':'依赖窗口'}</button>}
           {onProjectiveBall&&<button className="menu-item" disabled={dragging} aria-pressed={projectiveBall} onClick={onProjectiveBall}>
-            <Icon name={windowIcon('projective-ball')}/>{projectiveBall?'关闭射影球':'射影球'}</button>}
+            <Icon name={windowIcon('projective-ball')}/>{projectiveBall?'关闭无穷远平面':'无穷远平面'}</button>}
           <hr/>
           {(['objects','properties'] as const).map(key=><button className="menu-item" key={key}
             disabled={dragging} onClick={()=>onShowWindow(key)}><Icon name={windowIcon(key)}/>{panelNames[key]}</button>)}

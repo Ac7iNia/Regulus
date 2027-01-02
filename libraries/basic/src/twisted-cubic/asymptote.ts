@@ -17,7 +17,7 @@ type Direction={coordinates:HomogeneousInput;multiplicity:number};
 // L = x + k y + k² z = 1 so a chart boundary cannot erase multiplicity.
 // At most eight k can vanish on any of the (at most) four directions.
 // The auxiliary fourth coordinate homogenizes L=1, then returns to 0.
-function quarticSection(pair:Equation[]){
+export function quarticSection(pair:Equation[]){
   const forms=pair.map(e=>({degree:2,terms:e.terms.filter(t=>!t.powers[3])}));
   for(const k of [0,1,-1,2,-2,3,-3,4,-4]){
     const terms=[1,k,k*k,-1].flatMap((c,i)=>c?[{coefficient:String(c),powers:[0,1,2,3].map(j=>Number(i===j))}]:[]);
@@ -41,7 +41,7 @@ function quarticSection(pair:Equation[]){
 }
 const sections=new WeakMap<GeometryValue,ReturnType<typeof quarticSection>>();
 
-function conicPoint(kernel:KernelPort,{plane,coefficients}:ReturnType<typeof exactConicForm>,index:number):Direction|undefined{
+export function conicPoint(kernel:KernelPort,{plane,coefficients}:ReturnType<typeof exactConicForm>,index:number){
   const data=compute(kernel,{protocolVersion:1,op:'construct',tool:'IntersectConicPlane',
     planes:[plane,infinity],coefficients,scalars:['1'],includeSolutions:true}) as IntersectionEvaluation;
   return data.solutionSet.entries[index];

@@ -61,10 +61,10 @@ function certified(tool:string,matrices:MatrixValue[]){
   const v=reply.value as GeometryValue;
   if(!v||!validPrecision(v)||v.approximate||v.symbolic||v.symbolicMatrix||v.symbolicComplex||
     v.precision&&v.precision.tier!=='exact')throw new Error('需要精确矩阵结果');
-  if(tool!=='Rank'&&tool!=='Det'){
+  if(tool!=='Rank'&&tool!=='Nullity'&&tool!=='Det'){
     const m=resultMatrix(v,tool==='Kernel'),a=matrices[0].entries;
-    const rows=tool==='Transpose'||tool==='Kernel'||tool==='Solve'?a[0].length:a.length;
-    const cols=tool==='Transpose'?a.length:tool==='Kernel'?m.linear?.free.length:
+    const rows=tool==='Inertia'?1:tool==='Transpose'||tool==='Kernel'||tool==='Solve'?a[0].length:a.length;
+    const cols=tool==='Inertia'?3:tool==='Transpose'?a.length:tool==='Kernel'?m.linear?.free.length:
       tool==='Solve'||tool==='Multiply'?matrices[1].entries[0].length:a[0].length;
     if(m.entries.length!==rows||m.entries[0].length!==cols)throw new Error('精确内核返回了错误的矩阵形状');
   }
@@ -131,21 +131,27 @@ export function selectedMatrixOperation(id:string,a:Value,b?:Value):Value|undefi
   if(!a.algebraic&&!b?.algebraic)return;
   if(a.kind!=='matrix'||b&&b.kind!=='matrix')throw new Error('需要两个同类型的矩阵');
   const left=matrixInput(a),width=left.entries[0].length;
-  const tool=id==='Determinant'?'Det':id==='Image'?'Kernel':id;
-  if((tool==='Inverse'||tool==='Det')&&left.entries.length!==width)throw new Error('此操作需要方阵');
+  const tool=id==='Determinant'?'Det':id==='Image'?'Kernel':id==='DualTransform'?'Dual':id;
+  if(['Inverse','Det','Dual','Inertia'].includes(tool)&&left.entries.length!==width)throw new Error('此操作需要方阵');
   const r=certified(tool,b?[left,matrixInput(b)]:[left]);
   if(!r)return {kind:'linearSolution',status:'inconsistent',display:'无解'};
-  if(tool==='Rank'||tool==='Det'){
+  if(tool==='Rank'||tool==='Nullity'||tool==='Det'){
     if(r.kind!=='scalar'||r.measure?.dimension!==0)throw new Error('需要精确无量纲标量');
     const result=exactScalar(r.measure.value);
     if(tool==='Det')return result;
-    if(!/^\d+$/.test(result.display)||Number(result.display)>Math.min(left.entries.length,width))
+    const rank=tool==='Nullity'?width-Number(result.display):Number(result.display);
+    if(!/^\d+$/.test(result.display)||rank<0||rank>Math.min(left.entries.length,width))
       throw new Error('矩阵秩无效');
     return {kind:'integer',display:result.display};
   }
   const m=resultMatrix(r,tool==='Kernel');
   if(tool!=='Kernel'&&tool!=='Solve'){
     const v=worksheet(m.entries);
+    if(tool==='Inertia'){
+      const counts=(v.entries as Value[][])[0].map(x=>x.display);
+      if(counts.some(x=>!/^\d+$/.test(x))||counts.reduce((s,x)=>s+Number(x),0)!==width)
+        throw new Error('矩阵惯性指数无效');
+    }
     if(tool==='Transpose'&&a.frameId)v.frameId=a.frameId;
     return v;
   }

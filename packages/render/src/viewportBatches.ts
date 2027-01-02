@@ -42,6 +42,16 @@ import type {viewportLabels} from './viewportLabels.ts';
 // Capacity is counted in whole vertices and triangles. Keep the attributes
 // versioned: DynamicDrawUsage would upload even unchanged WebGPU frames.
 const capacity=(n:number)=>2**Math.ceil(Math.log2(Math.max(n,1)));
+// A worker transfer creates fresh buffers even when a moving level only
+// changes the vertex positions. Compare every live word, including signed
+// zeros, before deciding that an existing GPU attribute remains current.
+function sameWords(a:Float32Array|Uint32Array,b:Float32Array|Uint32Array){
+  if(a.length<b.length)return false;
+  const left=new Uint32Array(a.buffer,a.byteOffset,b.length);
+  const right=new Uint32Array(b.buffer,b.byteOffset,b.length);
+  for(let j=0;j<right.length;j++)if(left[j]!==right[j])return false;
+  return true;
+}
 export function updateSurfaceGeometry(mesh:Mesh,m:Pick<DisplayMap,'vertices'|'indices'|'normals'>,
     geometries:Set<BufferGeometry>,focus?:Vector3,camera?:PerspectiveCamera|OrthographicCamera){
   const prev=mesh.userData;
@@ -98,24 +108,41 @@ export function updateSurfaceGeometry(mesh:Mesh,m:Pick<DisplayMap,'vertices'|'in
     low.clearUpdateRanges();low.addUpdateRange(0,vertices.length);low.needsUpdate=true;
     updateEyePositions(mesh,vertices,camera);
   }
-  if(indices.length)index.array.set(indices);
-  else for(let i=0;i<vertexCount;i++)index.array[i]=i;
+  const sameIndex=index.version>0&&indices.length>0&&indexCount===geo.drawRange.count&&
+    indices instanceof Uint32Array&&index.array instanceof Uint32Array&&sameWords(index.array,indices);
+  if(!sameIndex){
+    if(indices.length)index.array.set(indices);
+    else for(let i=0;i<vertexCount;i++)index.array[i]=i;
+  }
   // Three's normal generator reads the entire index allocation. Make
   // inactive triangles degenerate even after a shrink with supplied normals.
   index.array.fill(0,indexCount,geo.drawRange.count);
   geo.setDrawRange(0,indexCount);
-  if(normals.length===vertices.length)normal.array.set(normals);
-  else geo.computeVertexNormals();
-  for(const attr of unchanged&&size&&normal.version&&normals.length===vertices.length?[position]:[position,normal,index]){
+  // A generated normal can zero the unused CPU tail without uploading it.
+  // Compare only when both versions cover exactly the same live range.
+  const sameNormal=normal.version>0&&prev.normalCount===vertexCount&&normals.length===vertices.length&&
+    normals instanceof Float32Array&&normal.array instanceof Float32Array&&sameWords(normal.array,normals);
+  if(!sameNormal){
+    if(normals.length===vertices.length)normal.array.set(normals);
+    else geo.computeVertexNormals();
+  }
+  for(const attr of [position,normal,index]){
+    if(attr===index&&sameIndex||attr===normal&&sameNormal)continue;
     attr.clearUpdateRanges();
     attr.addUpdateRange(0,attr===index?indexCount:vertices.length);
     attr.needsUpdate=true;
   }
   // Exclude unused and stale vertices from the view and ray bounds.
-  const box=geo.boundingBox??=new Box3(),point=new Vector3();
-  box.makeEmpty();
-  for(let i=0;i<vertices.length;i+=3)box.expandByPoint(point.fromArray(position.array,i));
+  const box=geo.boundingBox??=new Box3(),p=position.array;
+  let x0=Infinity,y0=Infinity,z0=Infinity,x1=-Infinity,y1=-Infinity,z1=-Infinity;
+  for(let i=0;i<vertices.length;i+=3){
+    const x=p[i],y=p[i+1],z=p[i+2];
+    x0=Math.min(x0,x);y0=Math.min(y0,y);z0=Math.min(z0,z);
+    x1=Math.max(x1,x);y1=Math.max(y1,y);z1=Math.max(z1,z);
+  }
+  box.min.set(x0,y0,z0);box.max.set(x1,y1,z1);
   box.getBoundingSphere(geo.boundingSphere??=new Sphere());
+  prev.normalCount=vertexCount;
   prev.vertices=m.vertices;prev.indices=m.indices;prev.normals=m.normals;
 }
 

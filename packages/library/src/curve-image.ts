@@ -6,8 +6,8 @@ import {commonBaseFactor,type BivariateBudgetLimits} from './bivariate-gcd.ts';
 // Work on a copy: cancelling base factors here must never extend the domain
 // of the original parametrization. A change of projective frame preserves
 // both the span and the degree of the image.
-export function curveImage(polynomials:readonly (readonly ParameterTerm[])[],meter?:BivariateBudgetLimits['meter']){
-  if(!polynomials.some(p=>p.some(t=>t.powers[0]>=4)))return;
+export function curveImage(polynomials:readonly (readonly ParameterTerm[])[],meter?:BivariateBudgetLimits['meter'],minimum=4){
+  if(!polynomials.some(p=>p.some(t=>t.powers[0]>=minimum)))return;
   // A caller's cancellation or hard limit must escape the optional
   // classification fallback, unlike the classifier's own soft limits.
   let interrupt=false;
@@ -34,9 +34,10 @@ export function curveImage(polynomials:readonly (readonly ParameterTerm[])[],met
         p=add(p,scale(existing,negate(p[degree])));
       }
     }
+    if(basis.size===2&&minimum===1)return {curveImage:{degree:1,planar:true}};
     if(basis.size<3)return;
     const d=Math.max(...basis.keys());
-    if(d<4)return;
+    if(d<minimum)return;
 
     // A general hyperplane pulls back to d points counted with multiplicity.
     // The generic number of parameters per image point is the degree in s
@@ -54,7 +55,7 @@ export function curveImage(polynomials:readonly (readonly ParameterTerm[])[],met
     const fiber=commonBaseFactor(minors,charge?{meter:charge}:undefined);
     if(!fiber)return;
     const count=Math.max(...Array.from(fiber.values(),t=>t.powers[0]));
-    if(count>0&&d%count===0&&d/count>=4)return {curveImage:{degree:d/count,planar:basis.size===3}};
+    if(count>0&&d%count===0&&d/count>=minimum)return {curveImage:{degree:d/count,planar:basis.size===3}};
   }catch(error){
     if(interrupt)throw error;
     // A classification budget failure must not invalidate a usable curve.

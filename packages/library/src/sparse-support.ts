@@ -1,11 +1,12 @@
 import type {Equation,KernelPort,SampledMap} from '@projective3d/contracts';
-import {boxRadius,displayPosition,planeMesh,planeTrace} from './affine-trace.ts';
+import {boxRadius,planeMesh,planeTrace} from './affine-trace.ts';
 import {formEquation,formPolynomial,worldEquation} from './common-surface.ts';
 import {displayEquation,normalized} from './coordinate-frame.ts';
 import {isAlgebraicEquation} from './equations.ts';
 import {equationMemo} from './equation-revision.ts';
 import {liftTerms,packWeightLift} from './homogenize.ts';
 import {leading,oversizedCoefficient} from './ideal.ts';
+import {checkedPoint,checkLinearSupport,checkOddSupport,checkSegment} from './support-residual.ts';
 import {coefficient,multiply,times,type Polynomial} from './polynomial.ts';
 import {powerPreview} from './power-preview.ts';
 import {compare,difference,divide,encode,negate,one,zero} from './roots.ts';
@@ -57,7 +58,10 @@ export function powerPlanePreview(e:Equation,radius:number,n:number,plane?:Equat
   const support=powerPlane(e);
   if(!support)return;
   const mesh=plane?planeTrace([plane,support],radius):planeMesh(support,radius,n);
-  if(mesh)return {...mesh,coverage:{status:'verified',unresolved:0}};
+  if(mesh){
+    checkLinearSupport(support,mesh.vertices);
+    return {...mesh,preserveVertexPrecision:true,coverage:{status:'verified',unresolved:0}};
+  }
   throw new Error('显示范围内没有可见的平面片段或截线');
 }
 
@@ -85,12 +89,13 @@ function coordinateSupport(e:Equation,radius:number,kernel?:KernelPort):SampledM
     const planes=[...axes].map(i=>worldEquation({degree:1,frame,terms:[{powers:coordinate(i),coefficient:'1'}]}));
     const line=planeTrace(planes,radius);
     if(!line)throw new Error('显示范围内没有可见线段');
-    return {...line,coverage};
+    checkSegment({...e,frame},line.vertices);
+    return {...line,coverage,preserveVertexPrecision:true};
   }
   const index=[0,1,2,3].find(i=>!axes.has(i))!;
   const p=frame?normalized(frame[index]).slice(0,3):[zero,zero,zero],r=boxRadius(radius);
   if(p.some(x=>compare(x,r)>0n||compare(x,negate(r))<0n))throw new Error('孤立实点位于显示范围外');
-  return {vertices:[],indices:[],normals:[],isolated:[displayPosition(p)],coverage};
+  return {vertices:[],indices:[],normals:[],isolated:[checkedPoint({...e,frame},p)],coverage};
 }
 
 // Divide by the leading coefficient first, so the root is monic even
@@ -130,7 +135,7 @@ function root(e:Equation){
   }
 }
 
-const reduced=equationMemo(e=>{
+export const reducedPowerSupport=equationMemo(e=>{
   try{return root(e);}catch{return;}
 },x=>x?[x]:[]);
 
@@ -142,19 +147,27 @@ function oddPlane(e:Equation,radius:number,n:number):SampledMap|undefined{
   const sign=compare(a,b)===0n?'1':compare(a,negate(b))===0n?'-1':undefined;
   if(!sign)return;
   const terms=e.terms.map((t,j)=>({powers:coordinate(t.powers.indexOf(e.degree)),coefficient:j?sign:'1'}));
-  const plane=planeMesh(worldEquation({degree:1,frame:e.frame,terms}),radius,n);
-  if(plane)return {...plane,coverage:{status:'verified',unresolved:0}};
+  const support=worldEquation({degree:1,frame:e.frame,terms});
+  const plane=planeMesh(support,radius,n);
+  if(plane){
+    checkLinearSupport(support,plane.vertices);
+    checkOddSupport(e,sign==='1',plane.vertices);
+    return {...plane,preserveVertexPrecision:true,coverage:{status:'verified',unresolved:0}};
+  }
 }
 
 export function sparseSupport(e:Equation,radius:number,n:number,kernel?:KernelPort):SampledMap|Equation|undefined{
   if(e.terms.length<2||!Number.isInteger(n)||n<2||n>160||!(radius>0&&Number.isFinite(radius)))return;
   const lower=coordinateSupport(e,radius,kernel)??oddPlane(e,radius,n);
   if(lower)return lower;
-  const support=reduced(e);
+  const support=reducedPowerSupport(e);
   if(!support||support.degree>=e.degree)return;
   if(support.degree===1){
-    const plane=planeMesh(worldEquation(support),radius,n);
-    if(plane)return {...plane,coverage:{status:'verified',unresolved:0}};
+    const linear=worldEquation(support),plane=planeMesh(linear,radius,n);
+    if(plane){
+      checkLinearSupport(linear,plane.vertices);
+      return {...plane,preserveVertexPrecision:true,coverage:{status:'verified',unresolved:0}};
+    }
   }
   if(!support.frame&&support.degree<=12&&support.degree%2===0){
     const mesh=powerPreview(support,radius,n);

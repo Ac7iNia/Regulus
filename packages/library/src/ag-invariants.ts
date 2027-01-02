@@ -1,5 +1,5 @@
 import type {HomogeneousInput} from '@projective3d/contracts';
-import {certifiedBasis} from './ag-basis.ts';
+import {certifiedBasis,checkGenerators} from './ag-basis.ts';
 import {reframeIdeal} from './ag-change.ts';
 import {commonBaseFactor} from './bivariate-gcd.ts';
 import type {Ring} from './ideal.ts';
@@ -159,36 +159,26 @@ export function bezout(r:Ring,left:P,right:P){
   return product;
 }
 
-// All degree-k monomials generate the kth power of the origin ideal.
-function originPower(r:Ring,k:number){
-  const out:P[]=[],powers=r.names.map(()=>0);
-  function visit(i:number,remaining:number){
-    r.spend(1);
-    if(i===powers.length-1){
-      if(out.length>=1200)throw new Error('局部截断生成元超出预算');
-      powers[i]=remaining;
-      out.push(r.term(powers.slice()));
-      return;
-    }
-    for(let j=0;j<=remaining;j++){
-      powers[i]=j;
-      visit(i+1,remaining-j);
-    }
-  }
-  visit(0,k);
-  return out;
-}
-
 export function localLength(r:Ring,forms:P[]){
-  const equations=forms.filter(p=>p.size);
+  checkGenerators(r,forms);
   const n=r.names.length;
-  let homogeneous=true;
+  // A term dividing every term leaves a nonzero constant after
+  // division, hence a unit in the local ring. Test the componentwise
+  // minimum directly, without expanding that unit or its inverse.
+  const equations=forms.filter(p=>p.size).map(p=>{
+    if(p.size===1)return p;
+    r.spend(n*p.size);
+    const powers=r.names.map((_,i)=>Math.min(...[...p.values()].map(t=>t.powers[i])));
+    return p.has(powers.join())?r.term(powers):p;
+  });
+  let homogeneous=true,maximum=0;
   for(const p of equations){
     let degree=0;
     r.spend(p.size);
     for(const {powers} of p.values()){
       if(powers.length!==n)throw new Error('多项式与母环变量数不一致');
       const d=total(powers);
+      maximum=Math.max(maximum,d);
       if(!d)throw new Error('原点不在共同零集上');
       if(degree&&d!==degree)homogeneous=false;
       degree=d;
@@ -202,22 +192,36 @@ export function localLength(r:Ring,forms:P[]){
   const work=r.fork(r.names,'grevlex');
   // A homogeneous variety of positive dimension contains a line through
   // the origin. Inhomogeneous components can instead miss this point.
-  if(homogeneous&&standardBoxes(work,certifiedBasis(work,equations).basis).rank>0)
-    throw new Error('原点处含正维分量, 不是孤立点');
-  if(n===2&&!homogeneous){
+  if(homogeneous){
+    const boxes=standardBoxes(work,certifiedBasis(work,equations,{sparse:true}).basis);
+    if(boxes.rank>0)throw new Error('原点处含正维分量, 不是孤立点');
+    return asNumber(boxes.degree);
+  }
+  if(n===2&&maximum<=64){
     // A common plane factor obstructs a local length only if it vanishes
     // at this point. Keep all original equations for the actual count.
     const factor=commonBaseFactor(equations,{meter:cost=>work.spend(cost),
       maxInputDegree:64,maxDegree:64,maxTerms:1200,maxBits:4096});
     if(factor&&!factor.has('0,0'))throw new Error('原点在公共分量上, 局部交非孤立');
   }
+  // C_k=(x_1^k,...,x_n^k) needs just n monomials, even when the
+  // nilpotence index greatly exceeds the input degrees. Equality of
+  // lengths for I+C_k and I+C_2k implies equality of those ideals.
+  // Since C_2k lies in m*C_k, Nakayama kills the image of C_k in
+  // the local ring. Both truncations have support only at zero.
   let previous=0n;
-  for(let k=1;k<=64;k++){
-    const {basis}=certifiedBasis(work,[...equations,...originPower(work,k)]);
+  const bound=BigInt(maximum)**BigInt(n);
+  for(let k=2;Number.isSafeInteger(k);k*=2){
+    const powers=work.names.map((_,i)=>work.term(work.names.map((_,j)=>i===j?k:0)));
+    work.spend(equations.reduce((s,p)=>s+p.size,0));
+    const rows=equations.map(p=>new Map([...p].filter(([,t])=>t.powers.every(v=>v<k))));
+    const {basis}=certifiedBasis(work,[...rows,...powers],{sparse:true});
     const box=standardBoxes(work,basis);
     if(box.rank!==0||box.degree<previous)throw new Error('局部截断长度校验失败');
-    // Nakayama at the origin: m^k/m^(k+1)=0 implies m^k=0 there.
     if(box.degree===previous)return asNumber(previous);
+    // At an isolated point n generic combinations cut a local complete
+    // intersection of length at most D^n containing the original one.
+    if(box.degree>bound)throw new Error('原点处含正维分量, 不是孤立点');
     previous=box.degree;
   }
   throw new Error('局部长度尚未稳定, 超出截断预算');

@@ -41,7 +41,7 @@ export function cancelRowScales(matrix:PolynomialMatrix){
 // Clearing denominators and pivoting take place over Q(i), independently
 // of the parameters. The same invertible row operations therefore apply to
 // every specialization, including points where a coefficient form vanishes.
-function eliminate(a:bigint[][],budget:Budget){
+export function eliminateGaussian(a:bigint[][],budget:Budget,rankOnly=false){
   let rank=0,u=1n,v=0n;
   const width=a[0].length;
   for(let j=0;j<width&&rank<a.length;j+=2){
@@ -51,11 +51,11 @@ function eliminate(a:bigint[][],budget:Budget){
     const pivot=a[rank],x=pivot[j],y=pivot[j+1],norm=u*u+v*v;
     const weight=x>-small&&x<small&&y>-small&&y<small?1:
       Math.ceil(Math.max(x.toString(2).length,y.toString(2).length)/96);
-    for(let i=0;i<a.length;i++)if(i!==rank){
+    for(let i=rankOnly?rank+1:0;i<a.length;i++)if(i!==rank){
       const row=a[i],f=row[j],g=row[j+1];
       if(!f&&!g&&x===u&&y===v)continue;
       if((budget.left-=weight*width/2)<0)return;
-      for(let k=0;k<width;k+=2){
+      for(let k=rankOnly?j+2:0;k<width;k+=2){
         const b=row[k],c=row[k+1],p=pivot[k],q=pivot[k+1];
         if(!b&&!c&&(!(f||g)||!(p||q)))continue;
         const real=x*b-y*c-f*p+g*q,imaginary=x*c+y*b-f*q-g*p;
@@ -106,7 +106,7 @@ function reduce(rows:Row[],columns:number[],transpose:boolean,count:number,budge
     if(tooBig(value))return;
     a[row][pos.offset+part]=value;
   }
-  const result=eliminate(a,budget);
+  const result=eliminateGaussian(a,budget);
   if(!result)return;
   const {rank,u,v}=result,norm=u*u+v*v;
   const out=Array.from({length:transpose?rows.length:rank},():Row=>new Map());
@@ -146,4 +146,22 @@ export function constantReduction(rows:Row[],matrix:PolynomialMatrix){
   if(left&&weight(left)<=Math.max(rows.length,columns.length))return left;
   const right=reduce(rows,columns,true,count,budget);
   return right&&(!left||weight(right)<weight(left))?right:left;
+}
+
+// A stacked system needs one common row operation on every coefficient
+// plane of [A|B]. Column reduction would change the unknowns or mix the
+// right sides. Keep square systems on their determinant-preserving path.
+export function reduceStack(matrix:PolynomialMatrix){
+  const {large,m,n}=matrix;
+  if(!large||m<=n||m<12)return;
+  const {rows}=cancelRowScales(matrix);
+  const columns=new Set<number>();
+  let count=0,terms=0;
+  for(const row of rows)for(const [j,[p,q]] of row){
+    columns.add(j);
+    terms+=p.size+q.size;
+    count++;
+  }
+  if(terms>132000||count<4*Math.min(m,columns.size)||!columns.size)return;
+  return reduce(rows,[...columns],false,count,{left:8_500_000});
 }

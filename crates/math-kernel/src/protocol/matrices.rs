@@ -2,10 +2,11 @@ use super::*;
 use crate::matrix::{cost, Matrix, COEFFICIENT_BITS, DENSE_LIMIT, LIMIT};
 #[cfg(any(target_arch = "wasm32", test))]
 pub(super) mod indexed;
-mod sparse;
+pub(super) mod sparse;
 
 const INVALID: &str = "unsupported: invalid matrix arguments";
 const DIMENSION: &str = "unsupported: matrix unit exponent";
+const DIGITS: usize = (COEFFICIENT_BITS as usize * 30103) / 100000 + 1;
 
 pub(super) fn byte_limit(v: &Value) -> usize {
     if v["op"] == "construct"
@@ -56,7 +57,6 @@ pub(super) fn check_sources(value: &Value) -> Result<(), String> {
     };
     crate::check_scalar_size(s.len())?;
     const TOO_LARGE: &str = "unsupported: matrix scalar source exceeds bit budget";
-    const DIGITS: usize = (COEFFICIENT_BITS as usize * 30103) / 100000 + 1;
     let mut digits = 0;
     let mut groups = Vec::new();
     let (mut total, mut atom) = (0usize, 0usize);
@@ -102,6 +102,64 @@ fn read(value: &Value) -> Result<(Matrix, i64), String> {
 }
 
 fn read_dense(value: &Value, limit: usize) -> Result<(Matrix, i64), String> {
+    read_block(value, limit, false)
+}
+
+// Recent scalar parsing has only a few slots. A wide, dense integer
+// matrix can evict the entire cache many times within one call. Retain
+// only bounded decimal atoms of the coefficient block, never the RHS,
+// units or results. A position is a lookup hint: the entire signed input
+// must match, and all coefficient and matrix guards still run on a hit.
+fn wide_integer(text: &str, index: usize) -> Option<crate::radical::Real> {
+    use num_bigint::BigInt;
+    use num_rational::BigRational;
+    use std::cell::RefCell;
+    // Each slot holds <= 2468 ASCII bytes and <= 8192 magnitude bits.
+    const SLOTS: usize = 512;
+    thread_local! {
+        static RECENT: RefCell<Vec<Option<(String,BigInt)>>> = RefCell::new(vec![None;SLOTS]);
+    }
+    if text.len() < 128 || text.len() > DIGITS + 1 || index >= SLOTS {
+        return None;
+    }
+    RECENT.with(|recent| {
+        let mut entries = recent.borrow_mut();
+        let slot = &mut entries[index];
+        if let Some((key, x)) = slot {
+            if key == text {
+                return Some(BigRational::from_integer(x.clone()).into());
+            }
+        }
+        let digits = text.strip_prefix('-').unwrap_or(text);
+        if digits.len() > DIGITS || !digits.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let x = text.parse::<BigInt>().ok()?;
+        if x.bits() > COEFFICIENT_BITS {
+            return None;
+        }
+        *slot = Some((text.to_owned(), x.clone()));
+        Some(BigRational::from_integer(x).into())
+    })
+}
+
+fn integer_entry(v: &Value, index: usize) -> Option<Complex> {
+    let (x, y) = if let Some(s) = v.as_str() {
+        (s, "0")
+    } else {
+        let pair = v.as_array().filter(|p| p.len() == 2)?;
+        (pair[0].as_str()?, pair[1].as_str()?)
+    };
+    let re = wide_integer(x, 2 * index)?;
+    let im = if y == "0" {
+        crate::radical::Real::zero()
+    } else {
+        wide_integer(y, 2 * index + 1)?
+    };
+    Some(Complex { re, im })
+}
+
+fn read_block(value: &Value, limit: usize, coefficients: bool) -> Result<(Matrix, i64), String> {
     if value.get("sparse").is_some() {
         return Err(INVALID.into());
     }
@@ -138,6 +196,7 @@ fn read_dense(value: &Value, limit: usize) -> Result<(Matrix, i64), String> {
     {
         return Err(INVALID.into());
     }
+    let mut index = 0;
     let data = rows
         .iter()
         .map(|row| {
@@ -146,8 +205,18 @@ fn read_dense(value: &Value, limit: usize) -> Result<(Matrix, i64), String> {
                 .ok_or(INVALID)?
                 .iter()
                 .map(|v| {
-                    check_sources(v)?;
-                    let z = parse_complex(v)?;
+                    let cached = if coefficients {
+                        integer_entry(v, index)
+                    } else {
+                        None
+                    };
+                    index += 1;
+                    let z = if let Some(z) = cached {
+                        z
+                    } else {
+                        check_sources(v)?;
+                        parse_complex(v)?
+                    };
                     cost(&z)?;
                     Ok(z)
                 })
@@ -257,7 +326,8 @@ pub(super) fn construct(tool: &str, request: &Value, scalars: &[Complex]) -> Res
     }
     let matrices = data
         .iter()
-        .map(|v| read_dense(v, limit))
+        .enumerate()
+        .map(|(i, v)| read_block(v, limit, i == 0))
         .collect::<Result<Vec<_>, _>>()?;
     compute_dense(tool, request, scalars, limit, matrices)
 }
@@ -274,7 +344,11 @@ fn compute_dense(
     let a = &matrices[0].0;
     let (height, width) = a.shape();
     if limit == DENSE_LIMIT
-        && prefer_blocks(height, width, a.rows.iter().flatten().filter(|x| !x.is_zero()).count())
+        && prefer_blocks(
+            height,
+            width,
+            a.rows.iter().flatten().filter(|x| !x.is_zero()).count(),
+        )
     {
         return sparse::blocked(tool, matrices, scalars, request);
     }

@@ -37,6 +37,7 @@ export const isFunction=(name:string)=>functions.includes(name.toLowerCase());
 export const complexFunction=(name:string)=>/^(complex|re|im|conjugate|abssquared)$/i.test(name);
 export const complexFormula=(s:string)=>/(?:^|[^a-z_])(?:complex|re|im|conjugate|abssquared)\s*\(/i.test(s);
 export const acceptsComplexFormula=(tool:string)=>complexFunction(tool)||
+  /^(?:Bary)?ImplicitCurve(?:Points|Budget)?$/.test(tool)||
   /^(?:Scalar|Factor|Expand|Simplify|Matrix|MatrixScale|Point|VectorComponents|CubicPoint(?:Pair)?|HomogeneousPoint|HomogeneousPlane|PluckerLine|QuadricForm|(?:Bary)?LineComplex(?:Points)?|Bary(?:Point|Vector|Line|Plane|Quadric)(?:Points)?)$/.test(tool);
 // Keep polynomial division by constants exact. Look only inside the
 // denominator, including nested brackets, for a local parameter.

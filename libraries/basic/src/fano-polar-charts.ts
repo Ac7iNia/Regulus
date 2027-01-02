@@ -39,6 +39,13 @@ function substitute(e:Equation,coefficients:bigint[],m:Basis):Equation{
   return {degree:3,terms:[...rows.values()].flatMap(({powers,value})=>value?[{powers,coefficient:String(value)}]:[])};
 }
 
+// Expand along the first row. Only nonsingular integral changes preserve
+// all projective lines, even when the monic point is off the surface.
+function determinant(m:Basis):bigint{
+  if(m.length===1)return m[0][0];
+  return m[0].reduce((s,x,i)=>x?s+(i%2?-x:x)*determinant(m.slice(1).map(row=>row.filter((_,j)=>j!==i))):s,0n);
+}
+
 // Changing the cutting plane separates coincident sections. Shearing
 // the projection within that plane also separates different points with
 // the same projected value. Each trial is an invertible integer matrix.
@@ -57,6 +64,28 @@ export function* polarCharts(e:Equation,coefficients:bigint[]){
     [[1n,1n,-1n,1n],[0n,1n,1n,-1n],[1n,0n,1n,0n],[0n,1n,-1n,0n]],
     [[-1n,1n,0n,0n],[1n,0n,1n,-1n],[-1n,-1n,-1n,1n],[0n,1n,-1n,0n]]
   ]){
+    const equation=substitute(e,coefficients,matrix);
+    if(equation.terms.some(t=>t.powers[3]===3))yield {matrix,equation};
+  }
+  // A tritangent cutting plane can identify several lines even when
+  // all coordinate points move. Vary plane and projection together by
+  // integral transvections I+u v^t. With two signs flipped, v^t u=0
+  // and the inverse is I-u v^t, independent of the input cubic.
+  for(let mask=0;mask<8;mask++){
+    const u=axes.map(i=>mask&(1<<i)?-1n:1n);
+    const v=u.map((x,i)=>((i+mask)%4)<2?-x:x);
+    const matrix=identity().map((row,i)=>row.map((x,j)=>x+u[i]*v[j]));
+    const equation=substitute(e,coefficients,matrix);
+    if(equation.terms.some(t=>t.powers[3]===3))yield {matrix,equation};
+  }
+  // Transvections leave a plane fixed. A highly symmetric surface can
+  // identify lines in every such projection. Try small general bases last
+  // so already certified slots retain their exact order and coordinates.
+  let seed=1;
+  const next=()=>BigInt((seed=seed*48271%2147483647)%21-10);
+  for(let attempt=0;attempt<16;attempt++){
+    const matrix=axes.map(()=>axes.map(next));
+    if(!determinant(matrix))continue;
     const equation=substitute(e,coefficients,matrix);
     if(equation.terms.some(t=>t.powers[3]===3))yield {matrix,equation};
   }

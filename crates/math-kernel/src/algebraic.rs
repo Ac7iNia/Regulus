@@ -1,7 +1,9 @@
 //! Arithmetic at one isolated real root. The polynomial may be reducible:
 //! equality and inversion concern only the component selected by the interval.
+pub(crate) mod basis;
 mod integer;
 mod join;
+mod value;
 use crate::scalar::rational;
 pub(crate) use integer::clear as clear_denominators;
 use num_rational::BigRational as Q;
@@ -61,6 +63,71 @@ fn derivative(f: &[Q]) -> Poly {
 }
 fn at(p: &[Q], x: &Q) -> Q {
     p.iter().rev().fold(Q::zero(), |s, c| s * x + c)
+}
+
+// Positive t parametrizes the open interval (a/b,c/d) by (a+ct)/(b+dt).
+// One sign change after clearing (b+dt)^n proves exactly one root
+// there. Check both endpoints and global square-freeness separately.
+fn single_variation(f: &[Q], lo: &Q, hi: &Q) -> bool {
+    use integer::modular::{digit, gcd, M};
+    use num_bigint::BigInt;
+
+    let n = f.len() - 1;
+    if n < 24 || f.iter().filter(|q| !q.is_zero()).take(4).count() < 4 {
+        return false;
+    }
+    let Some((z, _)) = integer::clear(f) else {
+        return false;
+    };
+    // Each transformed term has at most 2^n products. Charge the
+    // largest row height and total bit work before growing the powers.
+    let endpoints = [lo.numer(), lo.denom(), hi.numer(), hi.denom()];
+    let size = endpoints.iter().map(|c| c.bits()).max().unwrap();
+    let width = z.iter().map(BigInt::bits).max().unwrap() + n as u64 * (1 + size) + 9;
+    if width > 65536 || width * n as u64 * n as u64 > 1 << 30 {
+        return false;
+    }
+    // Degree is below p. The leading term of the derivative also
+    // survives if the leading term of f does.
+    let p = 65537;
+    let a: M = z.iter().map(|c| digit(c, p)).collect();
+    if a[n] == 0 {
+        return false;
+    }
+    let b: M = (1..=n).map(|i| i as i64 * a[i] % p).collect();
+    if gcd(a, b, p).len() != 1 {
+        return false;
+    }
+    fn step(row: &mut Vec<BigInt>, a: &BigInt, b: &BigInt) {
+        row.push(row.last().unwrap() * b);
+        for i in (1..row.len() - 1).rev() {
+            row[i] = &row[i] * a + &row[i - 1] * b;
+        }
+        row[0] *= a;
+    }
+    let mut row = vec![z[n].clone()];
+    let mut power = vec![BigInt::one()];
+    for c in z[..n].iter().rev() {
+        step(&mut power, lo.denom(), hi.denom());
+        step(&mut row, lo.numer(), hi.numer());
+        if !c.is_zero() {
+            for (r, v) in row.iter_mut().zip(&power) {
+                *r += c * v;
+            }
+        }
+    }
+    if row[0].is_zero() || row[n].is_zero() {
+        return false;
+    }
+    let mut prev = row[0].sign();
+    let mut changes = 0;
+    for c in row.iter().filter(|c| !c.is_zero()) {
+        if c.sign() != prev {
+            changes += 1;
+            prev = c.sign();
+        }
+    }
+    changes == 1
 }
 
 // Variation difference for the signed remainder sequence (f,g).
@@ -269,26 +336,28 @@ impl Generator {
         }
         if extended {
             check_height(&f)?;
-            // Count roots and check endpoints in the same fraction-free
-            // sequence. Never retry an over-budget high degree in Q[X].
             if [&lo, &hi]
                 .iter()
                 .any(|q| q.numer().bits().max(q.denom().bits()) > 2048)
             {
                 return Err(INVALID.into());
             }
-            let sequence = integer::Sturm::new(&f, &derivative(&f))
-                .ok_or("unsupported-field: root isolation exceeds budget")?;
-            if [&lo, &hi]
+            let wide = [&lo, &hi]
                 .iter()
-                .any(|q| q.numer().bits() > q.denom().bits() + 128)
-            {
-                let radius = sequence.root_radius();
-                lo = lo.max(-&radius);
-                hi = hi.min(radius);
-            }
-            if lo >= hi || sequence.last_size() != 1 || sequence.count(&lo, &hi) != Some(1) {
-                return Err(INVALID.into());
+                .any(|q| q.numer().bits() > q.denom().bits() + 128);
+            if wide || !single_variation(&f, &lo, &hi) {
+                // Keep the original fraction-free count when the
+                // variation bound or modular gcd is inconclusive.
+                let sequence = integer::Sturm::new(&f, &derivative(&f))
+                    .ok_or("unsupported-field: root isolation exceeds budget")?;
+                if wide {
+                    let radius = sequence.root_radius();
+                    lo = lo.max(-&radius);
+                    hi = hi.min(radius);
+                }
+                if lo >= hi || sequence.last_size() != 1 || sequence.count(&lo, &hi) != Some(1) {
+                    return Err(INVALID.into());
+                }
             }
         } else if at(&f, &lo).is_zero()
             || at(&f, &hi).is_zero()
@@ -656,7 +725,7 @@ impl Generator {
             return at(p, &lo).to_f64().filter(|v| v.is_finite());
         }
         let mut positive = None;
-        for _ in 64..=256 {
+        for depth in 64..=256 {
             let (x, y) = if let Some(range) = integer::bounds(p, &lo, &hi) {
                 range.display()?
             } else {
@@ -665,6 +734,21 @@ impl Generator {
             };
             if x.is_finite() && y.is_finite() && (x == y || y - x <= 2. * f64::EPSILON * x.abs()) {
                 return Some(x + (y - x) * 0.5);
+            }
+            // A dense high-degree image can cancel hundreds of bits.
+            // Bisect the remaining prefix with a shared integer
+            // denominator instead of reducing a rational after every
+            // Horner step. Accept only identical finite endpoint rounds.
+            // Keep the original path when this enclosure is inconclusive.
+            if depth == 64 && self.degree() >= 64 {
+                if let Some((a, b)) = integer::bisect(&self.f, &lo, &hi, 256 - depth)
+                    .and_then(|(l, h)| integer::bounds(p, &l, &h))
+                    .and_then(|range| range.display())
+                {
+                    if a.is_finite() && a.to_bits() == b.to_bits() {
+                        return Some(a);
+                    }
+                }
             }
             let left_positive = *positive.get_or_insert_with(|| at(&self.f, &lo).is_positive());
             let mid = (&lo + &hi) / Q::from_integer(2.into());

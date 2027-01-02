@@ -1,13 +1,14 @@
 import type {Equation} from '@projective3d/contracts';
 import {formEquation,formGcd,formPolynomial,formQuotient,squareFreeForm} from './common-surface.ts';
-import {equationMemo,frameRevision} from './equation-revision.ts';
+import {equationMemo,frameRevision,matchesRows,rowRevision} from './equation-revision.ts';
 import {liftTerms} from './homogenize.ts';
 import {modularSplit} from './form-factors-modular.ts';
+import {singlePencilOrbit} from './form-factors-power-pencil.ts';
 import {binaryOrbits,highFactors} from './form-factors-high.ts';
 import {certifyAlgebraicForm,certifyReduction,proofBudget,type ReductionProof} from './form-factors-proof.ts';
 import {algebraicFactors,divideAlgebraic} from './form-factors-norm.ts';
 import {squareFreeOnLine} from './form-factors-residue.ts';
-import {Ring} from './ideal.ts';
+import {Ring,ringBudgetActive} from './ideal.ts';
 import {linearFactors} from './linear-factors.ts';
 import {coefficient,times,type Polynomial,type Rational as Q} from './polynomial.ts';
 import {quadricProducts} from './quadric-products.ts';
@@ -211,7 +212,8 @@ function split(e:Equation,m:number,out:Factor[],work:Work):string|undefined{
         const pair=quadricProducts(remainder);
         if(pair?.length===2)parts=pair.map(p=>formEquation(p,true));
       }
-      parts??=irreducibleBiquadratic(residual)?null:modularSplit(residual,work);
+      parts??=irreducibleBiquadratic(residual)||singlePencilOrbit(remainder,residual.degree)?
+        null:modularSplit(residual,work);
       issue=parts===undefined?warning??'高次余式尚未完成有理分解':undefined;
     }catch(error){
       issue=error instanceof Error?error.message:'有理分解未完成';
@@ -241,7 +243,7 @@ function decompose(e:Equation,proofWork=proofBudget()):FormFactors{
         return {scalar,complete:true,factors:[{equation:restore(equation,e),multiplicity,proof}]};
       }
     }
-    const result=algebraicFactors(input,small);
+    const result=algebraicFactors(input,small,proofWork);
     for(const item of result.factors)item.equation=restore(item.equation,e);
     return result;
   }
@@ -280,18 +282,66 @@ function decompose(e:Equation,proofWork=proofBudget()):FormFactors{
  * An unresolved residual is
  * retained in factors, so scalar times the product still equals the input. */
 export function factorForm(e:Equation):FormFactors{
+  if(ringBudgetActive())return calculateFactors(e);
   return results(e,liftTerms(e));
+}
+// Preview may materialize the identical world restriction on every
+// drag tick. Keep just one small, private rational product, including
+// its exact residual and warning. No exceptions, local frames, selected
+// embeddings, pending lifts or request-metered computations enter it.
+let last:{degree:number;rows:ReturnType<typeof rowRevision>;result:FormFactors}|undefined;
+function productInput(e:Equation){
+  if(ringBudgetActive()||e.frame||e.sourceChart||liftTerms(e)||e.degree<5||e.degree>12)return;
+  const {degree,terms}=e;
+  if(!terms.length||terms.length>128)return;
+  const copy:Equation['terms'][number][]=[];
+  for(const {coefficient,powers} of terms){
+    if(coefficient.length>128||!rational.test(coefficient)||powers.length!==3&&powers.length!==4)return;
+    copy.push({coefficient,powers:Array.from(powers)});
+  }
+  // Match and decompose the same private snapshot. A moving getter
+  // cannot supply one set of exponents for the key and another for
+  // the computation stored under that key.
+  if(e.degree!==degree||!matchesRows(copy,rowRevision(e.terms)))throw new Error('齐次式在读取期间发生变化');
+  return {degree,terms:copy};
 }
 function calculateFactors(e:Equation):FormFactors{
   let result:FormFactors;
-  try{result=decompose(e);}
+  try{
+    const small=productInput(e);
+    if(small&&last?.degree===small.degree&&matchesRows(small.terms,last.rows))
+      result=structuredClone(last.result);
+    else{
+      result=decompose(small??e);
+      if(small&&result.factors.length&&
+        result.factors.reduce((n,f)=>n+f.equation.terms.reduce((m,t)=>m+64+t.coefficient.length,0),0)<=65536)
+        last={degree:small.degree,rows:rowRevision(small.terms),result:structuredClone(result)};
+    }
+  }
   catch(error){
     result={factors:[{equation:e,multiplicity:1}],complete:false,scalar:'1',
       warning:error instanceof Error?error.message:'齐次式分解未完成'};
   }
-  // A caller may edit the returned equations, which are checked by
-  // the memo. Keep the scalar, completeness and multiplicities fixed.
-  for(const row of result.factors)Object.freeze(row);
+  // The memo rechecks editable equations and their frames. Witnesses
+  // are generated here and reused as evidence by plane components.
+  // Freeze their nested arrays too, including after a cache clone.
+  for(const row of result.factors){
+    const {proof}=row;
+    if(proof){
+      for(const probe of proof.lines){
+        Object.freeze(probe.line);
+        Object.freeze(probe.degrees);
+        Object.freeze(probe);
+      }
+      Object.freeze(proof.lines);
+      if(proof.image){
+        Object.freeze(proof.image.roots);
+        Object.freeze(proof.image);
+      }
+      Object.freeze(proof);
+    }
+    Object.freeze(row);
+  }
   Object.freeze(result.factors);
   return Object.freeze(result);
 }

@@ -1,68 +1,29 @@
-import {mathLimits,type ExactComplexInput,type GeometryValue,type HomogeneousInput,type Section} from '@projective3d/contracts';
+import {mathLimits,type ExactComplexInput,type GeometryValue,type HomogeneousInput,type IdealSolution,type Section} from '@projective3d/contracts';
 import {pairLimit,quadraticPairs,type PairLift} from './complex-quadratic.ts';
+import {translate} from './complex-symmetry.ts';
 import {radialChart,type RadialChart} from './radial-chart.ts';
 import {unitOrbits} from './cyclotomic.ts';
 import {rationalOrbits} from './selected-factor.ts';
+import {plainSnapshot,selectedExtraction} from './selected-extract.ts';
+import {verifyPointIsolation} from './complex-isolation.ts';
+import {rational} from './selected-field.ts';
+import {residueProduct,residueQuotient} from './selected-quotient.ts';
+import {pairMoments} from './pair-moments.ts';
 import {Ring} from './ideal.ts';
-import {coefficient,plus,times,type Rational as Q} from './polynomial.ts';
-import {add,common,compare,decompose,difference,divide,divRem,encode,isolatedCoordinates,
-  midpoint,negate,one,product,quotient,rootTest,scale,valueAt,zero,type Interval,type Poly} from './roots.ts';
+import {coefficient,gcd,times,type Rational as Q} from './polynomial.ts';
+import {add,common,compare,decompose,divide,divRem,encode,isolatedCoordinates,
+  negate,one,product,quotient,scale,selectedSigns,valueAt,zero,type Interval,type Poly} from './roots.ts';
 
 type Pair<T>=readonly [T,T];
 type Layer=Section['factors'][number];
 export class ComplexLiftUnavailable extends Error {}
 const integer=(n:number):Q=>[BigInt(n),1n];
-const choose=(n:number,k:number)=>{
-  let v=1n;
-  for(let i=1;i<=k;i++)v=v*BigInt(n-i+1)/BigInt(i);
-  return [v,1n] as Q;
-};
-function powers(f:Poly,n:number){
-  const d=f.length-1,s=[integer(d)];
-  for(let k=1;k<=n;k++){
-    let v=zero;
-    for(let j=1;j<=Math.min(k,d);j++)v=difference(v,times(f[d-j],j===k?integer(j):s[k-j]));
-    s.push(v);
-  }
-  return s;
-}
-function monic(s:Poly){
-  const n=s.length-1,f=Array<Q>(n+1).fill(zero);f[n]=one;
-  for(let k=1;k<=n;k++){
-    let v=zero;
-    for(let j=1;j<=k;j++)v=difference(v,times(s[j],f[n-k+j]));
-    f[n-k]=divide(v,integer(k));
-  }
-  return f;
-}
 const sub=(a:Poly,b:Poly)=>add(a,b.map(negate));
-function interpolate(p:Poly,derivative:Poly,moments:Poly){
-  // The polynomial part of p(T) sum m_j/T^(j+1) has value
-  // u_i p'(lambda_i) at every root lambda_i.
-  const rhs=Array<Q>(p.length-1).fill(zero);
-  for(let k=0;k<moments.length;k++)for(let j=k+1;j<p.length;j++)
-    rhs[j-1-k]=plus(rhs[j-1-k],times(moments[k],p[j]));
-  let a=p,b=derivative,u:Poly=[],v:Poly=[one];
-  while(b.length){
-    const {q,r}=divRem(a,b);
-    [a,b]=[b,r];[u,v]=[v,sub(u,product(q,v))];
-  }
-  if(a.length!==1)throw new Error('分离参数有重根');
-  return mulMod(scale(u,divide(one,a[0])),rhs,p);
-}
-function mulMod(a:Poly,b:Poly,p:Poly){
-  // Reduce each Horner step. The representation degree is bounded by n(n-1).
-  let ans:Poly=[];
-  for(let i=b.length-1;i>=0;i--){
-    ans=add([zero,...ans],scale(a,b[i]));
-    if(ans.length>=p.length)ans=sub(ans,scale(p,ans.at(-1)!));
-  }
-  return ans;
-}
 function evaluate(f:Poly,[u,v]:Pair<Poly>,p:Poly):Pair<Poly>{
   let a:Poly=[],b:Poly=[];
   for(let i=f.length-1;i>=0;i--){
-    [a,b]=[add([f[i]],sub(mulMod(a,u,p),mulMod(b,v,p))),add(mulMod(a,v,p),mulMod(b,u,p))];
+    [a,b]=[add([f[i]],sub(residueProduct(p,a,u),residueProduct(p,b,v))),
+      add(residueProduct(p,a,v),residueProduct(p,b,u))];
   }
   return [a,b];
 }
@@ -71,63 +32,54 @@ function evaluate(f:Poly,[u,v]:Pair<Poly>,p:Poly):Pair<Poly>{
 // v=(r_i-r_j)/(2i) and choose lambda=u+k v separating all pairs. Complex
 // conjugation sends (i,j) to (conj(j),conj(i)), so a real lambda picks
 // exactly a pair of non-real conjugates. No approximate root matching.
-function separate(f:Poly,count:number){
+function separatingAlgebra(f:Poly,count:number){
   const n=(f.length-1)*(f.length-2);
   if(n<2)throw new Error('非实根计数与消元多项式不符');
   if(n>30)throw new ComplexLiftUnavailable('提取非实根时, 除去有理根后剩余无重因子的次数不能超过六次');
   if(f.some(([a,b])=>a.toString(2).length+b.toString(2).length>256))throw new ComplexLiftUnavailable('非实根提取的系数超过预算');
-  const s=powers(f,n);
   for(const k of [1,2,3,4,5,6]){
-    const real:Poly=[one],imag:Poly=[zero],c=integer(k),half:Q=[1n,2n];
-    // Powers of (1-ik)/2 and its conjugate. Subtract the diagonal i=j.
-    for(let i=0;i<n;i++){
-      real.push(times(half,plus(real[i],times(c,imag[i]))));
-      imag.push(times(half,difference(imag[i],times(c,real[i]))));
-    }
-    function trace(m:number,shift:number){
-      let sum=negate(s[m+shift]);
-      for(let j=0;j<=m;j++){
-        const re=plus(times(real[j],real[m-j]),times(imag[j],imag[m-j]));
-        sum=plus(sum,times(times(choose(m,j),re),times(s[j+shift],s[m-j])));
-      }
-      return sum;
-    }
-    const p=monic(Array.from({length:n+1},(_,i)=>trace(i,0)));
+    const {p,rhs}=pairMoments(f,k);
     const derivative=p.slice(1).map((v,i)=>times(v,integer(i+1)));
     if(common(p,derivative).length!==1)continue;
-    const u=interpolate(p,derivative,Array.from({length:n},(_,i)=>trace(i,1)));
-    const v=scale(sub([zero,one],u),divide(one,c));
-    const z=[u,v] as const;
-    if(evaluate(f,z,p).some(x=>x.length))throw new Error('非实根代回原因子未通过');
+    // Check the same isolation and coefficient budgets before investing
+    // in an inverse in the full ordered-pair algebra.
     const {roots,factors}=decompose(p);
     if(roots.length!==count||roots.some(r=>r.multiplicity!==1))throw new Error('非实根计数不一致');
-    return {k,p,z,roots,factors};
+    const u=residueQuotient(p,rhs(),derivative);
+    const v=scale(sub([zero,one],u),divide(one,integer(k)));
+    const z=[u,v] as const;
+    if(evaluate(f,z,p).some(x=>x.length))throw new Error('非实根代回原因子未通过');
+    // No diagonal pairs remain, so v cannot vanish. Share a single
+    // Sturm-Tarski sequence over all real separating intervals.
+    const sign=selectedSigns(p,v);
+    const lower=roots.filter(({interval})=>sign(interval)<0n);
+    if(lower.length*2!==count)throw new Error('非实根未能成对分离');
+    return {k,p,z,lower,factors};
   }
   throw new ComplexLiftUnavailable('尚未找到能区分所有非实根的线性参数');
 }
 
-// v cannot vanish at a root of the separating polynomial, since the
-// diagonal pairs were removed. Use exact interval refinement for its sign.
-function negativeImaginary(p:Poly,v:Poly){
-  const derivative=v.slice(1).map((c,i)=>times(c,integer(i+1)));
-  const crosses=rootTest(quotient(v,common(v,derivative)));
-  const contains=rootTest(p);
-  return ([lo,hi]:Interval)=>{
-    for(let i=0;i<192;i++){
-      const val=valueAt(v,hi)[0];
-      if(val&&!crosses([lo,hi]))return val<0n;
-      const mid=midpoint(lo,hi);
-      if(!valueAt(p,mid)[0])return valueAt(v,mid)[0]<0n;
-      if(contains([lo,mid]))hi=mid;else lo=mid;
-    }
-    throw new ComplexLiftUnavailable('非实根的虚部判号超出预算');
-  };
+// The ordered-pair algebra depends only on the exact normalized
+// polynomial and nonreal count, never on the projection or multiplicity.
+// Keep a single bounded entry. Its polynomials and intervals stay
+// internal, and every call still evaluates and encodes its own maps.
+let separated:{key:string;count:number;data:ReturnType<typeof separatingAlgebra>}|undefined;
+function separate(f:Poly,count:number){
+  const key=f.length<=7?f.map(encode).join(','):'';
+  if(key&&separated?.count===count&&separated.key===key)return separated.data;
+  const data=separatingAlgebra(f,count);
+  let bits=0;
+  for(const row of [data.p,...data.z,...data.lower.map(r=>r.interval)])
+    for(const [a,b] of row)bits+=a.toString(2).length+b.toString(2).length;
+  if(key&&bits<=131072)separated={key,count,data};
+  return data;
 }
+
 // For a reciprocal polynomial of degree 2m, f(z)/z^m is a degree-m
 // polynomial in u=(z+1/z)/2. Each real u strictly inside (-1,1) yields a
 // conjugate pair u +/- i sqrt(1-u^2). Some reciprocal polynomials also
 // have nonreal roots off the circle: use this map only for a complete lift.
-function unitPairs(f:Poly,layer:Layer,map:Poly[],radius?:RadialChart){
+function unitPairs(f:Poly,layer:Layer,map:Poly[],radius?:RadialChart,brackets?:Interval[]){
   const m=(f.length-1)/2;
   if(!Number.isInteger(m)||m>18||f.some((q,i)=>compare(q,f[2*m-i])!==0n))return;
   const two=integer(2);
@@ -160,6 +112,7 @@ function unitPairs(f:Poly,layer:Layer,map:Poly[],radius?:RadialChart){
   if(radius&&!joined)return;
   const extract=isolatedCoordinates(factors,rows);
   return inside.flatMap(({interval:[lo,hi]})=>{
+    brackets?.push([lo,hi]);
     const values=joined?joined(lo,hi):compare(lo,hi)===0n?rows.map(q=>encode(valueAt(q,lo))):extract(1,encode(lo),encode(hi));
     if(!values)throw new ComplexLiftUnavailable('非实根的精确坐标超出长度限制');
     return ['-',''].map(sign=>{
@@ -178,16 +131,62 @@ function unitPairs(f:Poly,layer:Layer,map:Poly[],radius?:RadialChart){
 // with R the positive root of R^d=|c| and U^d=sign(c). Remove the two
 // real unit roots if present. The rest is reciprocal, and the unit-circle
 // certificate checks every branch. Reuse the same R for all coordinates.
-function scaledUnitPairs(f:Poly,layer:Layer,map:Poly[],options:PairLift,grouped=false){
+function scaledUnitPairs(f:Poly,layer:Layer,map:Poly[],options:PairLift,grouped=false):ReturnType<typeof quadraticPairs>|undefined{
   const d=f.length-1;
-  if(!f[0][0]||f.slice(1,-1).some(q=>q[0]))return;
   // Preserve all previously supported slots. Try the new grouped
   // order only after the former lift, rational splits and symmetries.
   if(!grouped&&(d%2||d*layer.nonReal>pairLimit(options)))return;
+  if(grouped&&options.mode==='extended'&&f[d-1][0]&&d<=64){
+    const v=divide(negate(f[d-1]),integer(d)),g=translate(options.ring,f,v);
+    if(!g||!g[0][0]||g[d-1][0])return;
+    const rows:Poly[]=[[v,one]];
+    for(const p of map){
+      const shifted=translate(options.ring,divRem(p,f).r,v);
+      if(!shifted)return;
+      rows.push(shifted);
+    }
+    const points=scaledUnitPairs(g,layer,rows,options,true);
+    return points?.map(({coordinates,...p})=>({...p,parameter:coordinates[0],coordinates:coordinates.slice(1)}));
+  }
+  if(!f[0][0])return;
+  if(f.slice(1,-1).some(q=>q[0])){
+    if(grouped&&options.mode==='extended')return radialLayers(f,layer,map,options);
+    return;
+  }
   const positive=f[0][0]<0n,radius=f.slice();
   if(!positive)radius[0]=negate(radius[0]);
   const lifted=radialPairs(d,positive,radius,map.map(p=>divRem(p,f).r),layer.multiplicity,options);
   if(lifted?.pairs.length===layer.nonReal)return lifted.pairs;
+}
+
+// If f(X)=K(X^d) with square-free K and every level real and nonzero,
+// each level contributes exactly the d directions of its sign. Split by
+// level only after the previous symmetric and rational-orbit strategies.
+function radialLayers(f:Poly,layer:Layer,map:Poly[],options:PairLift){
+  const m=f.length-1;
+  if(m>64)return;
+  const d=Number(f.reduce((k,[a],i)=>a?gcd(k,BigInt(i)):k,BigInt(m)));
+  if(d<3)return;
+  options.ring.spend(m*m);
+  const levels=decompose(f.filter((_,i)=>!(i%d))).roots;
+  if(levels.length*d!==m||levels.some(q=>q.multiplicity!==1))return;
+  const rows=map.map(p=>divRem(p,f).r),pairs:ReturnType<typeof quadraticPairs>=[];
+  let bytes=0;
+  for(const positive of [false,true]){
+    const count=levels.filter(({interval:[a,b]})=>positive?a[0]>=0n&&b[0]>0n:b[0]<=0n&&a[0]<0n).length;
+    if(!count)continue;
+    const radius=f.map((q,i)=>!positive&&(m-i)%(2*d)?negate(q):q);
+    for(let level=0;level<count;level++){
+      const data=radialPairs(d,positive,radius,rows,layer.multiplicity,options,level);
+      if(!data)return;
+      for(const p of data.pairs){
+        for(const v of [p.parameter,...p.coordinates])bytes+=typeof v==='string'?v.length:v[0].length+v[1].length;
+        if(bytes>mathLimits.requestBytes)throw new Error('径向各层坐标编码超出预算');
+        pairs.push({...p,block:true});
+      }
+    }
+  }
+  if(pairs.length===layer.nonReal)return pairs;
 }
 
 // The largest orbit has degree phi(d) or phi(2d). Every other order
@@ -202,21 +201,24 @@ export function radialFits(d:number,positive:boolean,m:number,options:PairLift){
     while(n%i===0)n/=i;
   }
   if(n>1)degree-=degree/n;
-  return m*degree<=limit;
+  // A primitive orbit of order divisible by four includes its negatives.
+  // Other divisors have at most half its degree unless also antipodal.
+  return m*degree<=limit||!(m%2)&&!((positive?d:2*d)%4)&&m*degree<=2*limit;
 }
 
-// The positive radius is isolated by R^m-q, m=d for rational
-// powers or m=2d for a selected c with rational square. Odd powers
-// have a single real direction, either +1 or -1 in the chosen fibre.
-export function radialPairs(d:number,positive:boolean,radius:Poly,rows:Poly[],multiplicity:number,options:PairLift){
+// A simple power has a unique positive radius. For K(R^d)=0 use
+// either the ordinal of a positive level or its exact embedding test.
+export function radialPairs(d:number,positive:boolean,radius:Poly,rows:Poly[],multiplicity:number,
+  options:PairLift,level?:number|((interval:Interval)=>boolean)){
   const angular=d-(d%2?1:positive?2:0),m=radius.length-1;
   if(!radialFits(d,positive,m,options))return;
   const grouped=angular*m>pairLimit(options);
   options.ring.spend(m*m*(rows.length+1));
   const unit=[positive?negate(one):one,...Array<Q>(d-1).fill(zero),one];
   const {roots,factors}=decompose(radius);
-  const root=roots.find(({interval:[lo,hi]})=>lo[0]>=0n&&hi[0]>0n);
-  if(!root||roots.length!==(m%2?1:2))return;
+  const candidates=roots.filter(({interval:[lo,hi]})=>lo[0]>=0n&&hi[0]>0n);
+  const root=typeof level==='function'?candidates.find(r=>level(r.interval)):candidates[level??0];
+  if(!root||root.multiplicity!==1||level===undefined&&roots.length!==(m%2?1:2))return;
   const [lo,hi]=root.interval;
   const indices=[...new Set([1,...rows.flatMap(p=>p.flatMap((q,k)=>q[0]?[k]:[]))])];
   const powers=indices.map(k=>[...Array<Q>(k).fill(zero),one]);
@@ -224,20 +226,33 @@ export function radialPairs(d:number,positive:boolean,radius:Poly,rows:Poly[],mu
     powers.map(p=>encode(valueAt(p,lo)));
   if(!radial)return;
   const residual=d%2?quotient(unit,[unit[0],one]):positive?quotient(unit,[negate(one),zero,one]):unit;
-  const directions:{coordinates:ExactComplexInput[];joined:boolean}[]=[];
-  const orbits=grouped?unitOrbits(d,positive,n=>options.ring.spend(n)):[residual];
+  // Keep enough room for other quadratic coordinates. An older, unsplit
+  // power was indexed by increasing Re U. Recover that order from disjoint
+  // rational brackets after splitting, never from rounded angles.
+  const compact=!grouped&&options.mode==='extended'&&!!compare(lo,hi)&&
+    (level!==undefined||m>d&&angular*m>128||!(d%2)&&m===d&&angular*m>64);
+  const directions:{coordinates:ExactComplexInput[];joined:boolean;interval:Interval}[]=[];
+  const orbits=grouped||compact?unitOrbits(d,positive,n=>options.ring.spend(n)):[residual];
   for(const p of orbits){
     const degree=p.length-1;
     if(degree===1)continue; // real directions +/-1
-    if(degree%2||m*degree>pairLimit(options))return;
-    if(grouped)options.ring.spend(degree*degree*(powers.length+1));
+    const antipodal=(compact||m*degree>pairLimit(options))&&!(degree%4)&&!p.some(([a],i)=>i%2&&a);
+    if(degree%2||m*degree>(antipodal?2:1)*pairLimit(options))return;
+    if(grouped||compact)options.ring.spend(degree*degree*(powers.length+1));
     const layer={coefficients:p.map(encode),multiplicity,nonReal:degree};
-    const joined=grouped&&degree>2&&!!compare(lo,hi);
-    const part=unitPairs(p,layer,powers,joined?{ring:options.ring,radius,interval:root.interval,indices}:undefined);
+    const joined=(grouped||compact)&&degree>2&&!!compare(lo,hi);
+    const brackets:Interval[]=[];
+    const part=unitPairs(p,layer,powers,joined?{ring:options.ring,radius,interval:root.interval,indices,antipodal,
+      stride:level===undefined?undefined:d}:undefined,brackets);
     if(!part||part.length!==degree)return;
-    directions.push(...part.map(({coordinates})=>({coordinates,joined})));
+    directions.push(...part.map(({coordinates},i)=>({coordinates,joined,interval:brackets[i>>1]})));
   }
   if(directions.length!==angular)return;
+  if(compact){
+    directions.sort((a,b)=>Number(compare(a.interval[0],b.interval[0])));
+    for(let i=2;i<directions.length;i+=2)
+      if(compare(directions[i-1].interval[1],directions[i].interval[0])>=0n)return;
+  }
   let bytes=0;
   const pairs=directions.map(({coordinates,joined})=>{
     const component=(row:Poly,i:number)=>{
@@ -261,7 +276,7 @@ export function radialPairs(d:number,positive:boolean,radius:Poly,rows:Poly[],mu
     return {coordinates:rows.map(pair),parameter:pair([zero,one]),weight:0,multiplicity,
       ...(grouped&&{block:true as const})};
   });
-  return {pairs,roots,factors};
+  return {pairs,root};
 }
 
 // A conjugate pair cannot straddle two rational factors. When the full
@@ -318,6 +333,19 @@ function orbitPairs(f:Poly,layer:Layer,map:Poly[],options:PairLift){
   if(points.length===count)return points.map(p=>({...p,block:true as const}));
 }
 
+// A saturated graph can arrive without either or both of its real
+// directions. For an even residual f the only way (T²-a)f has a gap
+// at degree d is a=f[d-2]. Reinsert it only for a>0. This adds no
+// nonreal point and the radial solver checks the whole product.
+function radialCandidate(source:Poly,f:Poly,layer:Layer,map:Poly[],options:PairLift){
+  const direct=scaledUnitPairs(source,layer,map,options,true);
+  if(direct||options.mode!=='extended'||f.length>63||f.some(([a],i)=>i%2&&a))return direct;
+  const a=f.at(-3)!;
+  if(a[0]<=0n)return;
+  options.ring.spend(3*f.length);
+  return radialLayers(product(f,[negate(a),zero,one]),layer,map,options);
+}
+
 export function complexCoordinates(layer:Layer,map:Poly[],reciprocal=true,pairLift?:PairLift){
   const original=layer.coefficients.map(coefficient);
   const normalized=scale(original,divide(one,original.at(-1)!));
@@ -333,19 +361,16 @@ export function complexCoordinates(layer:Layer,map:Poly[],reciprocal=true,pairLi
     try{return pairLift.ring.optional(mathLimits.requestBytes/64,()=>
       scaledUnitPairs(normalized,layer,map,pairLift)??
         quadraticPairs(f,layer,map,pairLift,normalized,()=>orbitPairs(f,layer,map,pairLift),
-          ()=>scaledUnitPairs(normalized,layer,map,pairLift,true)));}
+          ()=>radialCandidate(normalized,f,layer,map,pairLift)));}
     catch(error){
       if(!(error instanceof Error)||error.constructor!==Error||error.name!=='Error')throw error;
       throw new ComplexLiftUnavailable('非实根提升未完成, '+error.message);
     }
   }
-  const {k,p,z,roots,factors}=separate(f,layer.nonReal);
+  const {k,p,z,lower,factors}=separate(f,layer.nonReal);
   const rows=[z,...map.map(q=>evaluate(q,z,p))].flat();
   // Keep both conjugates in one embedding. Otherwise a simple line through
   // them would demand the tensor product of two copies of the same field.
-  const negative=negativeImaginary(p,z[1]);
-  const lower=roots.filter(({interval})=>negative(interval));
-  if(lower.length*2!==layer.nonReal)throw new Error('非实根未能成对分离');
   const conjugates=[rows,rows.map((q,i)=>i%2?q.map(negate):q)]
     .map(coords=>({coords,extract:isolatedCoordinates(factors,coords)}));
   return lower.flatMap(({interval:[lo,hi]})=>conjugates.map(({coords,extract})=>{
@@ -392,12 +417,83 @@ function lift(layer:Layer,map:Poly[],extended:boolean){
 type Entry={rows:string[][];count:number;multiplicity:number;roots:ReturnType<typeof lift>};
 const cache=new WeakMap<Layer,Entry>(),extendedCache=new WeakMap<Layer,Entry>();
 type ComplexRoot=ReturnType<typeof lift>[number]&Pick<GeometryValue,'multiplicityScope'>&{block?:true};
+
+// The path to the certificate must also consist of data properties.
+// Reading getters here would run user code before the snapshot check.
+function dataMember<T extends object,K extends keyof T>(o:T,k:K):T[K]{
+  const d=Object.getOwnPropertyDescriptor(o,k);
+  if(!d&&!(k in o))return o[k];
+  if(!d?.enumerable||!('value' in d))throw new ComplexLiftUnavailable('无效的隔离证书');
+  return d.value;
+}
+
+// A reason is diagnostic text, not the discriminator of a certificate.
+// Check the affine slot range before a section, a legacy coordinate list
+// or a later chart can consume any of its indices. The actual coordinates
+// still require the complete selectedExtraction replay below.
+function isolationRange(chart:IdealSolution){
+  const layers=dataMember(chart,'nonRealIsolation'),roots=dataMember(chart,'roots');
+  const support=dataMember(chart,'supportDegree'),reason=dataMember(chart,'nonRealReason');
+  const invalid=()=>new ComplexLiftUnavailable('无效的隔离证书');
+  if(typeof reason!=='string'||!reason||!Array.isArray(roots)||!Array.isArray(layers)||
+     !layers.length||layers.length>mathLimits.extendedIsolatedDegreeLimit/2)throw invalid();
+  let count=0;
+  for(let i=0;i<layers.length;i++){
+    const layer=dataMember(layers,i);
+    if(!layer||typeof layer!=='object')throw invalid();
+    const disks=dataMember(layer,'disks');
+    if(!Array.isArray(disks)||!disks.length)throw invalid();
+    count+=disks.length;
+  }
+  if(support!==roots.length+count)throw invalid();
+  return count;
+}
+
+// An affine prefix can be shortened together with its advertised length.
+// Replay it only if a later chart would actually return a point. The
+// verifier clones its input, so check data descriptors before it runs.
+function validPrefix(system:NonNullable<GeometryValue['system']>,chart:IdealSolution){
+  const residual=dataMember(system,'residual');
+  if(!Array.isArray(residual)||!residual.length)return false;
+  const snapshot=plainSnapshot(residual,chart);
+  if(!snapshot)return false;
+  const [source,prefix]=snapshot;
+  if(!prefix.nonRealIsolation?.some(t=>'embedding' in t||'selection' in t))
+    return source.every(e=>Array.isArray(e.terms)&&e.terms.every(t=>typeof t.coefficient==='string'&&rational.test(t.coefficient)));
+  return !prefix.complex&&!prefix.complexRoots&&!prefix.nonRealProduct&&!prefix.nonRealLengthLayers&&
+    verifyPointIsolation(new Ring(['x','y','z']),source,prefix);
+}
+
 export function complexSectionPoint(value:GeometryValue,index:number,extended=false):ComplexRoot|undefined{
   if(!Number.isSafeInteger(index)||index<1)return;
-  const {section,system}=value;
+  const section=dataMember(value,'section'),system=dataMember(value,'system');
+  const charts=system&&dataMember(system,'charts');
+  if(charts&&!Array.isArray(charts))throw new ComplexLiftUnavailable('无效的隔离证书');
+  const affine=charts?.length?dataMember(charts,0):undefined;
+  let start=0;
+  if(affine&&'nonRealIsolation' in affine){
+    if(section)throw new ComplexLiftUnavailable('无效的隔离证书');
+    const count=isolationRange(affine);
+    if(index<=count){
+      if(extended&&system){
+        const source=dataMember(system,'residual');
+        if(Array.isArray(source)){
+          const root=selectedExtraction(source,affine,index);
+          if(root)return root;
+        }
+      }
+      throw new Error(dataMember(affine,'nonRealReason'));
+    }
+    index-=count;
+    start=1;
+  }
+  function checkPrefix(){
+    if(start&&system&&affine&&!validPrefix(system,affine))throw new ComplexLiftUnavailable('无效的隔离证书');
+  }
   function choose(factors:Section['factors'],map:readonly (readonly string[])[],useExtended=extended){
     for(const layer of factors){
       if(index>layer.nonReal){index-=layer.nonReal;continue;}
+      checkPrefix();
       const slots=useExtended?extendedCache:cache;
       const rows=[layer.coefficients,...map];
       let entry=slots.get(layer);
@@ -416,8 +512,11 @@ export function complexSectionPoint(value:GeometryValue,index:number,extended=fa
   // providing a certified map to their coordinates. Count distinct slots.
   if(section&&index>0&&index<=section.factors.reduce((n,f)=>n+f.nonReal,0))
     throw new Error('已计数的非实根尚不能精确提取');
-  for(const [i,{complex,complexRoots,complexExtended,nonRealReason,supportDegree,roots}] of system?.charts.entries()??[]){
+  for(let i=start;charts&&i<charts.length;i++){
+    const chart=dataMember(charts,i);
+    if(start&&!plainSnapshot([],chart))throw new ComplexLiftUnavailable('无效的隔离证书');
     const pivot=[3,0,1,2][i];
+    const {complex,complexRoots,complexExtended,nonRealReason,supportDegree,roots}=chart;
     if(nonRealReason){
       // Without a count we cannot locate the first slot of a later chart.
       if(supportDegree===undefined)throw new ComplexLiftUnavailable(nonRealReason);
@@ -430,6 +529,7 @@ export function complexSectionPoint(value:GeometryValue,index:number,extended=fa
     // of a univariate layer. Keep its original separating parameter.
     if(complexRoots&&!complex){
       if(index>complexRoots.length){index-=complexRoots.length;continue;}
+      checkPrefix();
       const point=complexRoots[index-1];
       if(!point)return;
       const v=extended||complexExtended?point.coordinates.map(extendedCoordinate):point.coordinates;

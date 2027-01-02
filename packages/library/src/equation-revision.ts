@@ -22,8 +22,9 @@ export function rowRevision(rows:Terms){
   if(previous&&matchesRows(rows,previous))return previous;
   const coefficients:string[]=[],powers:number[]=[];
   for(const row of rows){
+    const p=row.powers;
     coefficients.push(row.coefficient);
-    powers.push(row.powers[0],row.powers[1],row.powers[2],row.powers[3]);
+    powers.push(p[0],p[1],p[2],p[3]);
   }
   const current={coefficients,powers};
   seen.set(rows,current);

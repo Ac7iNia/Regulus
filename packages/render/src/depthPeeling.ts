@@ -1,5 +1,5 @@
 import {Color,DepthTexture,FloatType,GreaterDepth,HalfFloatType,LessDepth,Line,Mesh,MeshBasicNodeMaterial,
-  NearestFilter,NoBlending,OrthographicCamera,QuadMesh,RenderTarget,Vector2,Vector3,Vector4,type Camera,type Node,type NodeMaterial,type Scene,type WebGPURenderer} from 'three/webgpu';
+  NearestFilter,NoBlending,OrthographicCamera,QuadMesh,RenderTarget,Scene,Vector2,Vector3,Vector4,type Camera,type Node,type NodeMaterial,type WebGPURenderer} from 'three/webgpu';
 import {bool,depth,screenCoordinate,textureLoad,positionLocal,uniform,uniformArray,userData,output,vec4,select} from 'three/tsl';
 
 export type Sheets=ReadonlyMap<Mesh,number>;
@@ -27,6 +27,9 @@ function buffer(opacities:number[],focus:ReturnType<typeof focusUniform>){
   const rgba=textureLoad(target.texture,screenCoordinate);
   const layer=textureLoad(z,screenCoordinate).r;
   const material=new MeshBasicNodeMaterial({transparent:true,depthWrite:false});
+  // When both triangles share a render pass, QuadMesh.render() does not
+  // install its clip-space vertex node. Use the same fullscreen geometry.
+  material.vertexNode=vec4(positionLocal.xy,0,1);
   material.colorNode=rgba.rgb;
   // A negative half-float alpha is an exact sheet index. Varying
   // alpha (grid, fading planes) retains its unmodified positive value.
@@ -48,6 +51,7 @@ type Variant={version:number;passes:NodeMaterial[]};
 // and publication captures. Never install a peel shader on a shared material.
 export class DepthPeeling{
   private buffers?:[Buffer,Buffer];
+  private pair?:Scene;
   private readonly size=new Vector2();
   private readonly focus=focusUniform();
   private origin?:Vector3;
@@ -151,6 +155,14 @@ export class DepthPeeling{
       // A patch has one sheet and a sphere has two. For very deep scenes
       // reserve the last pass for the frontmost remaining fragment.
       const passes=Math.min(count,32);
+      // On the linear MSAA display target, B only samples peel A, never the
+      // accumulated image. Draw A then B against the same opaque depth in
+      // one pass before A is overwritten. Keep both distinct alpha blends.
+      const paired=!target&&passes>1&&initial&&initial.samples>1&&initial.texture.type===HalfFloatType;
+      if(paired&&!this.pair){
+        buffers[1].quad.renderOrder=1;
+        this.pair=new Scene().add(buffers[0].quad,buffers[1].quad);
+      }
       for(let i=0;i<passes;i++){
         const next=buffers[i%2],previous=buffers[1-i%2];
         const front=i>0&&i===passes-1;
@@ -160,9 +172,11 @@ export class DepthPeeling{
         gpu.setClearDepth(front?1:0);
         gpu.setRenderTarget(next.target);
         gpu.render(scene,camera);
+        if(paired&&i%2===0&&i+1<passes)continue;
         gpu.setRenderTarget(initial);
         gpu.autoClear=false;
-        next.quad.render(gpu);
+        if(paired&&i%2===1)gpu.render(this.pair!,next.quad.camera);
+        else next.quad.render(gpu);
       }
       if(last.length){
         for(const o of surfaces.keys())o.visible=false;
@@ -187,6 +201,8 @@ export class DepthPeeling{
   }
   dispose(){
     this.origin=undefined;
+    this.pair?.clear();
+    this.pair=undefined;
     this.buffers?.forEach(b=>b.dispose());
     this.buffers=undefined;
     for(const v of this.variants.values())v.passes.forEach(m=>m.dispose());

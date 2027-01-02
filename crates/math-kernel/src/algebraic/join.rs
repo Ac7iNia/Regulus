@@ -5,10 +5,24 @@ use super::*;
 use num_bigint::BigInt;
 use num_integer::Integer;
 
+#[path = "component.rs"]
+mod component;
 #[path = "dependency.rs"]
 mod dependency;
+#[path = "fibres.rs"]
+mod fibres;
+#[path = "frobenius.rs"]
+mod frobenius;
+#[path = "intersection.rs"]
+mod intersection;
 #[path = "pairs.rs"]
 mod pairs;
+#[path = "radical_sum.rs"]
+pub(super) mod radical_sum;
+#[path = "ratio.rs"]
+mod ratio;
+#[path = "shifted_product.rs"]
+mod shifted_product;
 
 // Ordinary pair budget, independent of the extended factorization limit.
 pub(super) const MAX_PRODUCT: usize = 24;
@@ -54,6 +68,60 @@ fn small(p: &[Q], bits: u64) -> bool {
         .all(|q| q.numer().bits().max(q.denom().bits()) <= bits)
 }
 
+// A sign change on the requested open bracket proves existence. For
+// uniqueness it suffices to count one root on any enclosing interval.
+// Short dyadic endpoints keep high-degree Sturm rows small. Clustered
+// roots still get the full count at the original rational endpoints.
+fn isolates(sturm: &integer::Sturm, f: &[Q], lo: &Q, hi: &Q) -> bool {
+    if lo >= hi || sturm.last_size() != 1 {
+        return false;
+    }
+    if f.len() > 129 && lo.denom().bits() + hi.denom().bits() > 96 {
+        let unit = BigInt::one() << 20usize;
+        let l = Q::new((lo.numer() * &unit).div_floor(lo.denom()), unit.clone());
+        let h = Q::new((hi.numer() * &unit).div_ceil(hi.denom()), unit);
+        if sturm.count(&l, &h) == Some(1) {
+            if let Some((coefficients, _)) = integer::clear(f) {
+                let sign = |q: &Q| {
+                    let mut value = BigInt::zero();
+                    let mut d = BigInt::one();
+                    for c in coefficients.iter().rev() {
+                        value *= q.numer();
+                        if !c.is_zero() {
+                            value += c * &d;
+                        }
+                        d *= q.denom();
+                    }
+                    value.signum()
+                };
+                return (sign(lo) * sign(hi)).is_negative();
+            }
+        }
+    }
+    sturm.count(lo, hi) == Some(1)
+}
+
+#[test]
+fn enclosing_count_requires_a_sign_change_and_keeps_clustered_roots() {
+    let a = Q::new(1.into(), 3.into());
+    let delta = Q::new(1.into(), BigInt::one() << 80usize);
+    let mut factor = vec![Q::zero(); 129];
+    factor[0] = Q::one();
+    factor[128] = Q::one();
+    let f = product(&factor, &[-&a, Q::one()]);
+    let chain = integer::Sturm::new(&f, &derivative(&f)).unwrap();
+    let lo = &a - &delta;
+    let hi = &a + &delta;
+    let b = &hi + &delta;
+    assert!(isolates(&chain, &f, &lo, &hi));
+    assert!(!isolates(&chain, &f, &hi, &b));
+    assert!(!isolates(&chain, &f, &a, &hi));
+    let pair = product(&f, &[-&b, Q::one()]);
+    let chain = integer::Sturm::new(&pair, &derivative(&pair)).unwrap();
+    assert!(isolates(&chain, &pair, &lo, &hi));
+    assert!(!isolates(&chain, &pair, &lo, &(b + delta)));
+}
+
 // For two centered monic equations, a scale k sends roots of f to
 // roots of g only if g_i=k^(n-i) f_i. One nonzero coefficient gives
 // at most two candidates. Verify every coefficient before using either.
@@ -85,7 +153,7 @@ fn matching_scales(f: &[Q], g: &[Q], bits: u64) -> Vec<Q> {
 
 // Newton sums include all complex roots of the square-free polynomial.
 // The actual real pair is selected separately by rational isolation.
-fn sums(f: &[Q], n: usize) -> Poly {
+pub(super) fn sums(f: &[Q], n: usize) -> Poly {
     let m = f.len() - 1;
     let mut s = vec![integer(m)];
     for k in 1..=n {
@@ -97,7 +165,7 @@ fn sums(f: &[Q], n: usize) -> Poly {
     }
     s
 }
-fn from_sums(s: &[Q]) -> Poly {
+pub(super) fn from_sums(s: &[Q]) -> Poly {
     let n = s.len() - 1;
     let mut f = vec![Q::zero(); n + 1];
     f[n] = Q::one();
@@ -110,6 +178,86 @@ fn from_sums(s: &[Q]) -> Poly {
     }
     f
 }
+
+fn separation_polynomial(n: usize, trace: impl Fn(usize) -> Q) -> Option<Poly> {
+    let mut s = Vec::with_capacity(n);
+    let mut f = vec![Q::zero(); n + 1];
+    f[n] = Q::one();
+    let mut height = 1;
+    let mut step = n;
+    for k in 1..=n {
+        s.push(trace(k));
+        // Newton identities fix this coefficient permanently. Products
+        // and partial sums can be much taller than the reduced quotient.
+        let mut v = Q::zero();
+        for (power, coefficient) in s.iter().zip(&f[n - k + 1..]) {
+            if !power.is_zero() && !coefficient.is_zero() {
+                v -= power * coefficient;
+            }
+        }
+        let q = v / integer(k);
+        if q.is_zero() {
+            continue;
+        }
+        height = height.max(q.numer().bits()).max(q.denom().bits());
+        // The final support gcd divides every prefix gcd. Thus the
+        // allowance per effective elimination row can only decrease.
+        // Recheck earlier heights when a new term tightens the bound.
+        step = step.gcd(&(n - k));
+        if height > COMPOSITE_BITS || (n > 128 && height > (8192 * step / n) as u64) {
+            return None;
+        }
+        f[n - k] = q;
+    }
+    Some(f)
+}
+
+#[test]
+fn separation_height_matches_complete_reduced_coefficients() {
+    let power = |bits: usize| Q::from_integer(BigInt::one() << (bits - 1));
+    let replay = |n: usize, terms: &[(usize, Q)], accepted: bool| {
+        let mut f = vec![Q::zero(); n + 1];
+        f[n] = Q::one();
+        for (i, q) in terms {
+            f[*i] = q.clone();
+        }
+        let s = sums(&f, n);
+        assert_eq!(from_sums(&s), f);
+        let result = separation_polynomial(n, |k| s[k].clone());
+        assert_eq!(result, accepted.then_some(f));
+    };
+    for n in [127, 128] {
+        replay(n, &[(1, power(768))], true);
+        replay(n, &[(1, power(769))], false);
+    }
+    // A power sum or numerator before division by k can exceed the
+    // limit even when the final reduced coefficient fits exactly.
+    for q in [power(63), power(63).recip()] {
+        replay(129, &[(65, q.clone()), (0, Q::one())], true);
+        replay(129, &[(1, q)], true);
+    }
+    replay(129, &[(1, power(64).recip())], false);
+    replay(144, &[(132, power(682))], true);
+    replay(144, &[(132, power(683))], false);
+    // A later coprime index tightens the budget for an earlier row.
+    replay(144, &[(132, power(60)), (1, Q::one())], false);
+}
+
+#[test]
+fn proven_height_failure_stops_before_the_remaining_traces() {
+    let last = std::cell::Cell::new(0);
+    let result = separation_polynomial(132, |k| {
+        last.set(k);
+        if k == 1 {
+            Q::from_integer(BigInt::one() << 62usize)
+        } else {
+            Q::zero()
+        }
+    });
+    assert!(result.is_none());
+    assert!(last.get() < 132);
+}
+
 fn weighted(s: &[Q], weight: usize) -> Poly {
     let mut power = Q::one();
     s.iter()
@@ -235,9 +383,30 @@ impl Generator {
         Some(image)
     }
     fn verifies(&self, image: &[Q], child: &Self) -> bool {
+        // A sparse projection can have a high exponent. Reject a wrong
+        // candidate using disjoint exact enclosures before composing the
+        // entire child polynomial at that exponent. Overlap proves nothing.
+        if self.degree() > 64 && image.iter().filter(|v| !v.is_zero()).count() <= 8 {
+            if let (Some((l, h)), Some((u, v))) = (self.refine(64), child.refine(64)) {
+                let mut test = image.to_vec();
+                if let Some(constant) = test.first_mut() {
+                    *constant -= &u;
+                    if interval_sign(&test, &l, &h) == Some(Ordering::Less) {
+                        return false;
+                    }
+                    test[0] += u - v;
+                    if interval_sign(&test, &l, &h) == Some(Ordering::Greater) {
+                        return false;
+                    }
+                }
+            }
+        }
         if self.sign(&self.compose(&child.f, image)) != Ordering::Equal {
             return false;
         }
+        self.inside_bracket(image, child)
+    }
+    fn inside_bracket(&self, image: &[Q], child: &Self) -> bool {
         let mut v = image.to_vec();
         v[0] -= &child.lo;
         if self.sign(&v) != Ordering::Greater {
@@ -368,18 +537,24 @@ impl Generator {
         }
         for weight in 1..=WEIGHTS {
             let a = weighted(&q, weight);
-            let mut b = vec![integer(n / d)];
-            for k in 1..n {
+            let bd = n / d;
+            let mut b = vec![integer(bd)];
+            // Only bd moments determine a monic companion of degree bd.
+            // Extend by its Newton recurrence, checking each new mixed
+            // moment before spending work on the higher orders.
+            for k in 1..=bd {
                 let other: Q = (1..=k)
                     .filter(|&j| !a[j].is_zero() && !b[k - j].is_zero())
                     .map(|j| choose(k, j) * &a[j] * &b[k - j])
                     .sum();
                 b.push((&p[k] - other) / integer(d));
             }
-            // Reject unrelated polynomials before interpolation.
-            let bd = n / d;
-            let companion = from_sums(&b[..=bd]);
-            if sums(&companion, n - 1) != b {
+            let companion = from_sums(&b);
+            if (bd + 1..n).any(|k| {
+                let v: Q = (1..=bd).map(|j| &companion[bd - j] * &b[k - j]).sum();
+                b.push(-v);
+                moment(&a, &b, k) != p[k]
+            }) {
                 if self.extended {
                     if let Some(image) = self.relative_projection(child, &p, &companion, weight) {
                         return Some(image);
@@ -416,27 +591,18 @@ impl Generator {
                 None if distinct => moment(&x[shift..], &z, k) - diagonal(&x, weight, k, shift),
                 None => moment(&x[shift..], &z, k),
             };
-            let s: Poly = (0..=n).map(|k| trace(k, 0)).collect();
-            let f = from_sums(&s);
-            if !small(&f, COMPOSITE_BITS) {
+            let Some(f) = separation_polynomial(n, |k| trace(k, 0)) else {
                 continue;
-            }
-            // Reserve one coefficient height per effective elimination
-            // row. Reject excessive growth before Sturm or inversion.
-            if n > 128 {
-                let step = (1..n)
-                    .filter(|&i| !f[i].is_zero())
-                    .fold(n, |d, i| d.gcd(&i));
-                if !small(&f, (8192 * step / n) as u64) {
-                    continue;
-                }
-            }
+            };
             // A non-separating weight gives a repeated factor, for example
             // alpha + beta for two roots of the very same polynomial.
             let Some(field) = isolate(a, b, f, weight) else {
                 continue;
             };
             let m: Poly = (0..n).map(|k| trace(k, 1)).collect();
+            if let Some(pair) = field.selected_component(a, b, &m, weight) {
+                return Ok(pair);
+            }
             let left = field.interpolate(&m).ok_or(LIMIT_MSG)?;
             let right: Poly = field
                 .variable()
@@ -553,6 +719,17 @@ impl Generator {
             right: image(b),
         })
     }
+    // A mixed join may reuse an ordinary root as the extended parent.
+    // Check its entire certificate under the target admission rules.
+    pub(crate) fn checked_as_extended(&self) -> Option<Arc<Self>> {
+        Self::checked(&format!(
+            "{EXTENDED_PREFIX}{};{};{}",
+            encoded(&self.f),
+            self.lo,
+            self.hi
+        ))
+        .ok()
+    }
     fn build(a: &Arc<Self>, b: &Arc<Self>) -> Result<Join, String> {
         if a.same_root(b) {
             return Ok(Join {
@@ -564,8 +741,23 @@ impl Generator {
         if let Some(joint) = Self::common_power(a, b) {
             return Ok(joint);
         }
+        if let Some(joint) = radical_sum::pair(a, b).or_else(|| radical_sum::dependent_pair(a, b)) {
+            return Ok(joint);
+        }
         if a.extended || b.extended {
-            if let Some(left) = b.power_image(a).or_else(|| b.sparse_image(a)) {
+            if let Some(left) = b
+                .power_image(a)
+                .or_else(|| b.ratio_projection(a))
+                .or_else(|| shifted_product::projection(b, a))
+                .or_else(|| b.component_projection(a))
+                .or_else(|| b.intersection_projection(a))
+                .or_else(|| b.sparse_image(a))
+                .or_else(|| {
+                    (b.degree() > a.degree())
+                        .then(|| b.trace_image(a))
+                        .flatten()
+                })
+            {
                 return Ok(Join {
                     field: b.clone(),
                     left,
@@ -648,7 +840,7 @@ impl Generator {
             });
         }
         if a.extended || b.extended {
-            if let Some(joint) = Self::shared_pair(a, b) {
+            if let Some(joint) = Self::intersection_pair(a, b).or_else(|| Self::shared_pair(a, b)) {
                 return Ok(joint);
             }
             if a.f != b.f
@@ -673,6 +865,19 @@ impl Generator {
                     }
                 }
             }
+        }
+        if a.extended || b.extended {
+            if let Some(pair) = Self::fibre_pair(a, b).or_else(|| Self::local_pair(a, b)) {
+                return Ok(pair);
+            }
+        }
+        if a.extended || b.extended {
+            if let Some(pair) = shifted_product::pair(a, b) {
+                return Ok(pair);
+            }
+        }
+        if let Some(pair) = Self::ratio_pair(a, b) {
+            return Ok(pair.selected_ratio_component(a, b));
         }
         Self::separated(a, b, None)
     }

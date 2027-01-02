@@ -4,6 +4,7 @@ import type {RayFilter} from './quadric.ts';
 import {integers} from './publicationPlanes.ts';
 import {approximate,crossings} from './publicationQuadricRoots.ts';
 import {pickRayRoots} from './pickRayIsolation.ts';
+import {missingRaySource,rayIntegers,rayResidual} from './rational-ray.ts';
 
 // Keep the low parts while expanding a sparse expression along a ray.
 // Otherwise e.g. x^8 - 4 x^6 + 6 x^4 - 4 x^2 + 1 can acquire a wrong
@@ -222,13 +223,28 @@ export function polynomialRayHit(m:Pick<DisplayMap,'polynomial'|'cut'|'clip'|'ra
   // radius, even with compensated products. Use the same centered form
   // as the worker and retain both crossings of each distinct level.
   const layers=m.rayLayers,terms=layers?.terms??m.polynomial;
+  const supplied=!layers&&m.polynomial.some(t=>t?.rational!==undefined);
+  const exact=supplied?rayIntegers(m.polynomial):undefined;
+  if(supplied&&!exact)return;
+  // A legacy field with a lost low word cannot certify cancellation
+  // of an entire translated power from the rounded coefficients.
+  if(!layers&&!exact&&missingRaySource(terms))return;
   const origin=layers?o.map((x,k)=>x-layers.center[k]):o;
   let shift=Math.min(hi,Math.max(lo,-(origin[0]*d[0]+origin[1]*d[1]+origin[2]*d[2])/(d[0]**2+d[1]**2+d[2]**2)));
+  if(exact){
+    // The shift is only an origin for the ray parameter. Prefer an
+    // interior dyadic grid point so a closest-point division does not
+    // spend two mantissas of denominator bits per degree. The ray and
+    // its clipping interval are unchanged.
+    const grid=2**(Math.floor(Math.log2(hi-lo))-1);
+    const centre=Math.min(Math.floor(hi/grid),Math.max(Math.ceil(lo/grid),Math.round(shift/grid)))*grid;
+    if(centre>=lo&&centre<=hi)shift=centre;
+  }
   // At a double generator the stationary value is quadratic in the
   // distance from the ray to that axis. Expand around the closest point
   // to it, before rounding the coefficients obscures a pair of roots.
   let axis=-1;
-  if(!layers&&!isolate){
+  if(!exact&&!layers&&!isolate){
     let distance=Infinity;
     for(const i of cubicGenerators(terms)){
       const j=(i+1)%3;
@@ -250,7 +266,7 @@ export function polynomialRayHit(m:Pick<DisplayMap,'polynomial'|'cut'|'clip'|'ra
   }
   const cubic=terms.every(({powers:[x,y,z]})=>Number.isInteger(x)&&x>=0&&Number.isInteger(y)&&y>=0&&
     Number.isInteger(z)&&z>=0&&x+y+z<=3);
-  const poly=cubic&&base[0]&&base[1]&&base[2]&&d[0]&&d[1]&&d[2]?
+  const poly=exact?[]:cubic&&base[0]&&base[1]&&base[2]&&d[0]&&d[1]&&d[2]?
     expandCubic(terms,base,d):expand(terms,base,d);
   // A small stationary value cannot decide whether a pointer hit a
   // tangency, two close sheets, or neither. Keep unresolved rays out
@@ -267,7 +283,9 @@ export function polynomialRayHit(m:Pick<DisplayMap,'polynomial'|'cut'|'clip'|'ra
     local[0]=(local[0]??0)-value;
     return roots(local,lo-shift,hi-shift).map(t=>({t,orientation}));
   }).sort((a,b)=>a.t-b.t);
-  const hits=crossings?crossings.map(c=>c.t):strict?pickRayRoots(terms,origin,d,shift,lo-shift,hi-shift):roots(poly,lo-shift,hi-shift);
+  const contacts:boolean[]=[];
+  const hits=crossings?crossings.map(c=>c.t):exact||strict?
+    pickRayRoots(terms,origin,d,shift,lo-shift,hi-shift,0,exact&&{coefficients:exact.coefficients,error:exact.error,contacts}):roots(poly,lo-shift,hi-shift);
   if(!hits||unresolved)return;
   for(let index=0;index<hits.length;index++){
     const t=hits[index];
@@ -275,6 +293,20 @@ export function polynomialRayHit(m:Pick<DisplayMap,'polynomial'|'cut'|'clip'|'ra
     const p=layers?local.map((x,k)=>x+layers.center[k]) as [number,number,number]:local;
     const slack=32*Number.EPSILON*Math.max(1,Math.abs(p[0]),Math.abs(p[1]),Math.abs(p[2]));
     if(!Number.isFinite(slack)||!insideClips(p,m.clip,slack))continue;
+    // When the camera is very distant the clipped parameter can lose
+    // the difference between two planes. Recheck the actual world point.
+    if(Math.max(Math.abs(p[0]),Math.abs(p[1]),Math.abs(p[2]))>radius+slack||
+      m.cut&&m.cut.side*(p[m.cut.axis]-m.cut.offset)< -slack)continue;
+    if(exact){
+      const check=rayResidual(terms,exact,p,d);
+      if(!check)continue;
+      if(positionOnly){positionOnly(p);continue;}
+      const gap=Math.min(t-(hits[index-1]??-Infinity),(hits[index+1]??Infinity)-t);
+      // The nearest binary64 point on a multiple branch may have a
+      // nonzero numerical derivative. Do not turn it into a crossing.
+      if(!accept||(contacts[index]&&check.sign?accept(p,0,[0,0,0],gap):accept(p,check.sign,check.normal,gap)))return p;
+      continue;
+    }
     // Visibility queries need every retained hit, including stationary
     // contacts. Only the evaluation of its differential is optional.
     if(positionOnly){positionOnly(p);continue;}

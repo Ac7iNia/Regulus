@@ -8,12 +8,12 @@ use std::cmp::Ordering;
 
 #[path = "factor.rs"]
 mod factor;
-pub(super) use factor::selected_factor;
+pub(super) use factor::{prove_irreducible, selected_factor};
 
 // Small-prime decomposition is shared by rational factor selection and
 // square detection. All modular witnesses must be checked again over Q.
 // Modular coefficients use i64. No operation constructs p^degree.
-mod modular {
+pub(in crate::algebraic) mod modular {
     use super::*;
     pub type M = Vec<i64>;
     pub const PRIMES: [i64; 11] = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
@@ -26,6 +26,14 @@ mod modular {
         }
     }
     pub fn inverse(x: i64, p: i64) -> i64 {
+        if p > 271 {
+            let (mut a, mut b, mut u, mut v) = (p, x, 0, 1);
+            while b != 0 {
+                let k = a / b;
+                (a, b, u, v) = (b, a - k * b, v, u - k * v);
+            }
+            return u.rem_euclid(p);
+        }
         (1..p).find(|i| x * i % p == 1).unwrap()
     }
     pub fn scaled(a: &[i64], scale: i64, p: i64) -> M {
@@ -45,6 +53,10 @@ mod modular {
     }
     pub fn div_rem(mut a: M, b: &[i64], p: i64) -> (M, M) {
         debug_assert_eq!(b.last(), Some(&1));
+        // A reduced coefficient vector can have padding or lose its
+        // leading term modulo p. Even when deg(a) < deg(b), the returned
+        // remainder must have its true degree before the next inverse.
+        trim(&mut a);
         let mut q = vec![0; (a.len() + 1).saturating_sub(b.len())];
         while a.len() >= b.len() {
             let shift = a.len() - b.len();
@@ -58,6 +70,8 @@ mod modular {
         (q, a)
     }
     pub fn gcd(mut a: M, mut b: M, p: i64) -> M {
+        trim(&mut a);
+        trim(&mut b);
         while let Some(&lc) = b.last() {
             b = scaled(&b, inverse(lc, p), p);
             let r = div_rem(a, &b, p).1;
@@ -85,6 +99,9 @@ mod modular {
     // Extended Euclid in F_p[X]. The input is a nonzero multiple of
     // the complementary factors of a square-free modular polynomial.
     pub fn reciprocal(a: M, f: &[i64], p: i64) -> Option<M> {
+        if f.len() < 2 || f.last() != Some(&1) {
+            return None;
+        }
         let (mut a, mut b) = (f.to_vec(), div_rem(a, f, p).1);
         let (mut u, mut v) = (M::new(), vec![1]);
         while let Some(&lc) = b.last() {
@@ -956,6 +973,32 @@ pub(super) fn bounds(p: &[Q], lo: &Q, hi: &Q) -> Option<Bounds> {
 mod tests {
     use super::*;
     use crate::algebraic::{at, div_rem, product, Generator};
+
+    #[test]
+    fn modular_degree_drops_before_inversion_and_division() {
+        for p in [5, 65537] {
+            let f = [p - 2, 0, 1];
+            assert_eq!(modular::reciprocal(vec![1, 0], &f, p), Some(vec![1]));
+            assert_eq!(modular::reciprocal(vec![0, 0], &f, p), None);
+            assert_eq!(modular::gcd(f.to_vec(), vec![1, 0], p), vec![1]);
+            assert_eq!(modular::gcd(f.to_vec(), vec![0, 0], p), f);
+            let (q, r) = modular::div_rem(vec![2, 1, 1, 0, 0], &f, p);
+            assert_eq!(q, vec![1]);
+            assert_eq!(r, vec![4, 1]);
+        }
+    }
+
+    #[test]
+    fn modular_map_with_vanishing_leading_digit_preserves_the_remainder() {
+        let int = |n: i32| Q::from_integer(n.into());
+        let f = [int(-2), int(0), int(1)];
+        let x = [int(0), int(1)];
+        // In the first probe the denominator 1+65537X is the unit 1.
+        let den = [int(1), int(65537)];
+        assert_eq!(possible_map(&f, &f, &x, &den), Some(true));
+        assert_eq!(possible_map(&f, &f, &[int(1)], &den), Some(false));
+        assert_eq!(possible_map(&f, &f, &x, &[int(65537)]), None);
+    }
 
     #[test]
     fn row_content_matches_binary_gcd_for_zeros_signs_and_partial_factors() {

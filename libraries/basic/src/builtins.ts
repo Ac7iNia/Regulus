@@ -18,6 +18,7 @@ import {numericGeometry} from './numeric-geometry.ts';
 import {numericFeatureResampling} from './numeric-feature-surfaces.ts';
 import {lineGeometryTools,fixedLineFamily,fixedQuadraticFamily} from './line-geometry/index.ts';
 import {lieTools} from './lie/tools.ts';
+import {fixedSystem} from './projective/quadric-systems.ts';
 import {projectiveTools,legacyProjectiveTools,fixedProjectiveMap} from './projective/index.ts';
 import {triangleTools,fixedTriangleCubic} from './triangle/index.ts';
 import {cubicTools,fixedCubic,legacyCubicTools} from './twisted-cubic/index.ts';
@@ -38,6 +39,7 @@ export function registerModules(registry:ConstructionRegistry){
   registry.register(fixedPlaneImage);
   registry.register(fixedLineImage);
   registry.register(fixedProjectiveMap);
+  registry.register(fixedSystem(basicLibrary));
   for(const tool of [...commandModules,...legacyTetrahedronTools,...legacyProjectiveTools,...legacyCubicTools]){
     const geometry=intrinsic(tool.id);
     if(geometry){registry.register(intrinsicSpec(geometry));continue;}

@@ -23,7 +23,7 @@ function translate(f:Poly,c:Q){
 // For u=s*x the coefficient of u^i is a_i*s^(n-i). Strip weighted
 // content at small primes, and clear the remaining denominators in full.
 // This only chooses the scale. Check every resulting coefficient below.
-function integralScale(f:Poly){
+export function integralScale(f:Poly){
   const n=f.length-1;
   let d=1n;
   for(const [,q] of f){

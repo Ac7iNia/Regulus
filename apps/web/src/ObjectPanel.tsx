@@ -8,7 +8,7 @@ import {CommonFactors} from './CommonFactors';
 import {CopyButton,CopyOptions,ObjectCopy,useCopyCoordinates} from './ObjectCopy';
 import {homogeneousRows} from './exportLoci';
 import {editLine,lineFields,worldPlucker} from './lineCoordinates';
-import {cubicTypeName,legacyCubicDefinition} from '@projective3d/basic/twisted-cubic';
+import {cubicTypeName,directions as cubicDirections,legacyCubicDefinition} from '@projective3d/basic/twisted-cubic';
 import {usePrecision} from './Precision';
 import {centers,catalogNumber} from '@projective3d/basic/triangle';
 import {rootScope} from './isolatedRoot';
@@ -20,7 +20,8 @@ import {LabelRename,RenameObject,CardMatrix,ParameterFields} from './ObjectField
 import {relationKind} from '@projective3d/basic';
 import {SectionDetails,SurfaceDetails,SystemComponents} from './SectionDetails';
 import {ChartNonreal,PlaneComponentDetails,SpaceComponentDetails,SingularityDetails} from './AlgebraicProperties';
-import {EquationRepresentation,LineRepresentation,ParametricRepresentation,VectorRepresentation} from './EquationViews';
+import {EquationRepresentation,InfinityDirections,LinearDirectionFocus,LineRepresentation,ParametricRepresentation,VectorRepresentation} from './EquationViews';
+import {AlgebraicDiagnosticsView,useAlgebraicDiagnostics,type AlgebraicAction} from './AlgebraicDiagnostics';
 import {TriangleMetrics} from './TriangleMetrics';
 import {descriptor} from './toolkit';
 import {Icon} from './Icon';
@@ -95,9 +96,15 @@ type ExpressionHandler=(d:ConstructionDefinition,values:string[])=>void;
 const tabs=[
   basicTab,['construction','构造与依赖','dependencies'],styleTab,materialTab,['label','标签','tag']
 ] as const;
+export type AlgebraicPanelProps={
+  revision:number;
+  paused:boolean;
+  extract(source:ConstructionDefinition,value:NonNullable<Extract<ConstructionResult,{status:'valid'}>['value']>,revision:number,action:AlgebraicAction,chosen?:readonly number[]):void;
+};
 type PanelProps=RewireProps&{
   partActions?:PartActions;selectionPanel?:ReactNode;
   section?:SectionEditor;
+  algebraic?:AlgebraicPanelProps;
   onBranch?:(source:ConstructionDefinition,...args:Parameters<BranchAction>)=>void;
   names:ReadonlyMap<string,string>;notation:ViewOptions['frameNotation'];personal:PersonalChoice[];
   detachSlot?(id:string,slot:number):void;
@@ -190,7 +197,7 @@ function MemberPath({path}:{path:string}){
   </div>;
 }
 
-function Properties({frameId,frameData,back,names,onBranch,notation,custom,detach,detachSlot,registry,rewire,onTick,onExpressions,basicAction,extra,worksheetAction,section,partActions,definition:d,defaults,result,results,timing,
+function Properties({frameId,frameData,back,names,onBranch,notation,custom,detach,detachSlot,registry,rewire,onTick,onExpressions,basicAction,extra,algebraic,worksheetAction,section,partActions,definition:d,defaults,result,results,timing,
   definitions,dragging,onDelete,onRedefine,onRename,pinned,pin,onDependencies,onLocate,styles}:PropertyProps){
     const [editing,edit]=useState(false);
     const [rename,setRename]=useState<{x:number;y:number}>();
@@ -243,6 +250,19 @@ function Properties({frameId,frameData,back,names,onBranch,notation,custom,detac
     const coverage=valid?.sampledMap?.coverage;
     const value=valid?.value;
     const conic=value&&conicSummary(value);
+    const isCurveAlgebraic=d.kind==='curve'||d.kind==='circle';
+    const isSurfaceAlgebraic=d.kind==='surface'||d.kind==='quadric'||d.kind==='sphere';
+    const diag=useAlgebraicDiagnostics({
+      objectId:d.id,value,revision:algebraic?.revision??0,paused:algebraic?.paused??dragging,
+      enabled:!!(algebraic&&value),eager:isCurveAlgebraic
+    });
+    const diagReport=diag.active?.report;
+    const diagSectionRow=diagReport?.rows.find(([label])=>label==='无穷远截面')?.[1];
+    const syncCubicDirs=useMemo(()=>value?.cubic?.affineType?cubicDirections(value.cubic).map((b,i)=>({...b,index:i+1})):undefined,[value?.cubic]);
+    const curveDirs=isCurveAlgebraic?(diagReport?.directions?.length?diagReport.directions:syncCubicDirs):undefined;
+    const curveDirStatus=isCurveAlgebraic&&!curveDirs?.length?diagSectionRow:undefined;
+    const surfaceSection=isSurfaceAlgebraic?diagSectionRow:undefined;
+    const hiddenDiagRows=surfaceSection||curveDirStatus?['无穷远截面'] as const:undefined;
     const faces=value?.quartic&&[...'xyzw'].filter((_,i)=>value.quartic!.terms.every(t=>t.powers[i]>0));
     const rows=value&&homogeneousRows(value);
     const plucker=value?worldPlucker(value):undefined;
@@ -346,7 +366,9 @@ function Properties({frameId,frameData,back,names,onBranch,notation,custom,detac
                       </button>}
                   </div>
                   {path&&<MemberPath key={path} path={path}/>}
-                  <PropRow label="类型">{exactPoint&&fixedPoint(d)?'点':type}</PropRow>
+                  <PropRow label="类型">{exactPoint&&fixedPoint(d)?'点':type}
+                    {!dragging&&valid&&(d.kind==='line'||d.kind==='plane')&&<LinearDirectionFocus objectId={d.id} result={valid}/>}
+                  </PropRow>
                   {value?.multiplicityScope==='infinity-slice'&&<PropRow label="无穷远截面重数" math>
                     <Formula>{String(value.multiplicity)}</Formula>
                   </PropRow>}
@@ -402,15 +424,24 @@ function Properties({frameId,frameData,back,names,onBranch,notation,custom,detac
                     <DifferentialData value={value} precision={precision} chart={meta?.command==='SurfaceParameters'}/>}
                   {value?.scalar?.angleCosine?.exact&&<PropRow label="余弦" math><Formula>{value.scalar.angleCosine.exact}</Formula></PropRow>}
                   {value?.scalar?.exact&&<RootDefinition source={value.scalar.exact}/>}
-                  {conic&&<div className="prop-summary-bar">
+                  {conic?<div className="prop-summary-bar">
                     <strong>{conic.label}</strong>
                     <span>{conic.dual?'对偶秩':'秩'}{value?.approximate?' (数值)':''} <Formula>{String(conic.rank)}</Formula></span>
                     {conic.inertia&&<span>惯性指数 <Formula>{'('+conic.inertia.join(', ')+')'}</Formula></span>}
-                  </div>}
-                  {value?.quadratic&&<div className="prop-summary-bar">
+                  </div>:value?.quadratic?<div className="prop-summary-bar">
                     <strong>{value.center&&value.radiusSquared!==undefined?'球':quadricType(value.quadratic)}</strong>
                     <span>惯性指数 <Formula>{'('+value.quadratic.inertia.join(', ')+')'}</Formula></span>
-                  </div>}
+                  </div>:value?.cubic?<div className="prop-summary-bar">
+                    <strong>{cubicTypeName(value.cubic)}</strong>
+                  </div>:algebraic&&(isCurveAlgebraic||isSurfaceAlgebraic)?<div className="prop-summary-bar">
+                    <strong>{diagReport?.title??(value?.ellipticQuartic?'椭圆四次曲线':type)}</strong>
+                  </div>:null}
+                  {isCurveAlgebraic&&<InfinityDirections objectId={diag.busy?undefined:d.id} directions={curveDirs} status={curveDirStatus}/>}
+                  {surfaceSection&&<InfinityDirections label="无穷远截面" status={surfaceSection}/>}
+                  {algebraic&&value&&<AlgebraicDiagnosticsView valueKind={value.kind} open={diag.open} busy={diag.busy}
+                    active={diag.active} canContinue={diag.canContinue} onContinue={diag.continueCalculation}
+                    hiddenRows={hiddenDiagRows}
+                    onExtract={(action,chosen)=>algebraic.extract(d,value,algebraic.revision,action,chosen)}/>}
                   {(value?.lieSphere||value?.sphereFamily)&&<SphereProperties value={value} precision={precision}/>}
                   {valid?.sphere&&!value?.lieSphere&&<>
                     <PropRow label="球心" math><Formula>{(value?.approximate?'\\approx ':'')+'('+valid.sphere.center.map(n=>Number(n.toPrecision(precision))).join(', ')+')'}</Formula></PropRow>
@@ -420,7 +451,6 @@ function Properties({frameId,frameData,back,names,onBranch,notation,custom,detac
                     <PropRow label="圆心" math><Formula>{rootLabel(tuple(value.center))}</Formula></PropRow>
                     {value.radiusSquared!==undefined&&<PropRow label="半径平方" math><Formula>{rootLabel('r^2 = '+exactNumber(value.radiusSquared))}</Formula></PropRow>}
                   </>}
-                  {value?.cubic&&<div className="prop-summary-bar"><strong>{cubicTypeName(value.cubic)}</strong></div>}
                   {!!faces?.length&&<MathBlock compact label="四次方程包含坐标面">
                     <Formula>{faces.map(x=>x+' = 0').join(', ')}</Formula>
                   </MathBlock>}

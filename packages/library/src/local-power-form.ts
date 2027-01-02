@@ -1,7 +1,8 @@
 import type {DisplayVector3,Equation,SampledMap} from '@projective3d/contracts';
 import {boxRadius,displayPosition} from './affine-trace.ts';
 import {pullback} from './common-surface.ts';
-import {integerPullback,rescaleRows} from './form-factors-integer.ts';
+import {rescaleRows} from './form-factors-integer.ts';
+import {compressShear,conditionedWeights,distinctRows} from './frame-conditioned.ts';
 import {compactWeightChart,liftTerms,weightRows} from './homogenize.ts';
 import {oversizedCoefficient} from './ideal.ts';
 import {coefficient,numeric,plus,times,type Rational as Q} from './polynomial.ts';
@@ -95,12 +96,17 @@ function extract(e:Equation,free:number[]){
   const {degree}=e,values=new Map<string,Q>();
   for(const t of e.terms)values.set(t.powers.join(),coefficient(t.coefficient));
   const powers:Power[]=[],budget={left:400000};
+  // With independent leading directions L_i, the w² layer of translated
+  // powers is C(d,2) sum c_i b_i² L_i^(d-2). Its absence forces b_i=0.
+  // Do not expand a fictitious translation from a lone w perturbation.
+  const untranslated=free.length===3&&degree>=4&&!e.terms.some(t=>t.powers[3]===2);
   // Prove the identity by subtracting entire homogeneous powers, including
   // the translation and every mixed coefficient absent from the source.
   for(const axis of free){
     if(powers.length===free.length)break;
     const group=candidates(values,degree,axis,free.filter(i=>i!==axis),free.length-powers.length);
     for(const p of group){
+      if(untranslated)p.row[3]=zero;
       const term={coefficient:encode(p.weight),powers:[degree,0,0,0]};
       const expansion=pullback({degree,terms:[term]},[p.row],budget);
       for(const t of expansion.terms){
@@ -114,9 +120,15 @@ function extract(e:Equation,free:number[]){
 }
 
 function localBasis(e:Equation){
+  // Extraction indexes a coefficient by its exponent tuple. Duplicate
+  // slots need additive substitution, never a last-write-wins map. Check
+  // exposed input before any source-chart comparison or diagonal split.
+  if(!Number.isSafeInteger(e.degree)||!(e.frame&&liftTerms(e))&&!distinctRows(e))
+    throw new Error('幂曲面要求次数一致且无重复的齐次项');
   if(!e.frame&&!e.sourceChart)return;
   let local=compactWeightChart(e);
   if(!local||!e.sourceChart)return local;
+  if(!distinctRows(local.equation))return;
   // A transformed or copied world polynomial can retain metadata from
   // the source. Verify the exact coefficients, including the global sign,
   // before using that optional representation for coverage and normals.
@@ -135,11 +147,21 @@ function localBasis(e:Equation){
   }catch{/* The defining world polynomial remains available. */}
 }
 
-function decompose(e:Equation,plane?:Projection){
+function decompose(e:Equation,plane?:Projection,diagonal=false){
   const local=localBasis(e);
   if(e.frame&&!local)return;
   const free=xyz.filter(i=>i!==plane?.axis);
-  const {powers,values}=extract(local?.equation??e,free);
+  const form=local?.equation??e;
+  // Split in the exact affine chart, before projecting its axes into
+  // world space. A top mixed moment can otherwise mimic a shear.
+  const base=diagonal?form.terms.filter(t=>t.powers.slice(0,3).includes(e.degree)):form.terms;
+  if(diagonal&&base.length!==free.length)return;
+  const {powers,values}=extract({degree:e.degree,terms:base},free);
+  if(diagonal){
+    if(values.size)return;
+    for(const t of form.terms)if(!base.includes(t))values.set(t.powers.join(),coefficient(t.coefficient));
+    if(values.size+base.length!==form.terms.length)return;
+  }
   const project=(row:Q[])=>!local?row:
     xyzw.map(j=>row.reduce((s,x,i)=>plus(s,times(x,local.rows[i][j])),zero));
   return {powers,values,project,local,free};
@@ -157,42 +179,19 @@ function displayBasis(e:Equation,rows:Q[][],terms:Equation['terms']){
   if(matrix.flat().every(Number.isFinite))return {terms,rows:matrix};
 }
 
-// A term U*Z^(d-1) perturbs the apparent Z direction in the polar
-// coefficients. Instead of subtracting its spurious full power, try
-// changing just one independent axis. For a pivot equal to 1 the
-// inverse subtracts the other entries of that row. Pull back *all*
-// terms over Q, including every mixed term of top degree.
 function shearBasis(e:Equation){
-  if(e.sourceChart||!e.terms.some(t=>!t.powers[3]&&!t.powers.includes(e.degree)))return;
-  const identity=xyzw.map(i=>xyzw.map(j=>i===j?one:zero));
-  const coefficients=new Map(e.terms.map(t=>[t.powers.join(),t.coefficient]));
-  const work={left:8192,maxTerms:Math.min(8192,2*e.terms.length)};
-  for(const i of xyz){
-    const p=xyzw.map(j=>i===j?e.degree:0);
-    const c=coefficients.get(p.join());
-    if(!c)continue;
-    const den=times(coefficient(c),[BigInt(e.degree),1n]);
-    const polar=xyzw.map(j=>{
-      if(i===j)return one;
-      const q=p.slice();q[i]--;q[j]++;
-      return divide(coefficient(coefficients.get(q.join())??'0'),den);
-    });
-    const active=xyzw.filter(j=>i!==j&&polar[j][0]);
-    if(!active.length)continue;
-    // If a cross term perturbs one of the slopes, a single shear
-    // along an unaffected axis may still compress the full equation.
-    const single=active.length===1?[]:active.map(j=>polar.map((v,k)=>k===i||k===j?v:zero));
-    const candidates=e.frame?[...single,polar]:[polar,...single];
-    for(const row of candidates){
-      const inverse=identity.slice();
-      inverse[i]=row.map((q,j)=>i===j?q:negate(q));
-      const transformed=integerPullback(e,inverse,work);
-      if(transformed.terms.length*2>e.terms.length)continue;
-      const rows=identity.slice();
-      rows[i]=row;
-      return displayBasis(e,rows,transformed.terms);
-    }
-  }
+  const basis=compressShear(e,{left:8192,maxTerms:8192},!!e.frame);
+  if(basis)return displayBasis(e,basis.rows,basis.equation.terms);
+}
+
+export function scaledWeightBasis(e:Equation){
+  const basis=conditionedWeights(e,{left:8192,maxTerms:8192});
+  if(!basis)return;
+  const {rows:m,equation:local}=basis;
+  const matrix=m.map(row=>row.map(numberOf));
+  if(matrix.some((r,i)=>r.some((x,h)=>!Number.isFinite(x)||!x&&m[i][h][0])))
+    throw new Error('局部换基超出显示精度');
+  return {terms:local.terms,rows:matrix};
 }
 
 // A nonlinear remainder precludes the radial parameterization. If the
@@ -223,8 +222,11 @@ export function mixedPowerBasis(e:Equation){
     const max=e.terms.length-4;
     // A homogeneous cone can have three independent forms of mixed
     // signs and no remainder. Zero needs no polynomial substitution.
-    const transformed=rest.length?pullback({degree:e.degree,terms:rest},inverse.rows,
-      {left:400000,maxTerms:max}).terms:[];
+    let transformed:Equation['terms'];
+    try{
+      transformed=rest.length?pullback({degree:e.degree,terms:rest},inverse.rows,
+        {left:400000,maxTerms:max}).terms:[];
+    }catch{return shearBasis(e);}
     const terms=powers.map((p,i)=>({
       powers:xyzw.map(j=>i===j?e.degree:0),coefficient:encode(p.weight)
     }));
@@ -235,8 +237,8 @@ export function mixedPowerBasis(e:Equation){
   }catch{/* Keep the original equation and its independent residual guard. */}
 }
 
-export function powerCoordinates(e:Equation,plane?:Projection){
-  const form=decompose(e,plane);
+export function powerCoordinates(e:Equation,plane?:Projection,diagonal=false){
+  const form=decompose(e,plane,diagonal);
   if(!form||form.powers.length!==form.free.length)return;
   const rows=form.powers.map(p=>form.project(p.row));
   if(plane)rows.push(plane.row.map((x,j)=>difference(j===plane.axis?one:zero,x)));

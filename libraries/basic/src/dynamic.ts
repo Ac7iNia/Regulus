@@ -1,4 +1,5 @@
 import {complexCommands,complexInput,complexResult} from './complex-expressions.ts';
+import {complexEquationParameters,complexPairLiteral} from './complex-equation.ts';
 import {unit,quantityForm} from './symbolic-units.ts';
 import {type AlgebraMode,numericCertificate,numericPaths,represented,validPrecision} from '@projective3d/library';
 import {evaluateDynamicScalar,quantityPrecision} from './quantity-error.ts';
@@ -132,7 +133,10 @@ export function dynamic(tool:ToolSpecification,slots=descriptor(tool.reference.n
           }
           return exact;
         };
-        if(!raw&&(lie||!inputs.some(v=>v.approximate)))return construct(d,inputs);
+        const section=/^(?:Bary)?ImplicitCurve(?:Points|Budget)?$/.test(name);
+        const inline=section&&!raw&&d.parameters.scalars?.some(s=>complexFormula(s)&&
+          (!complexPairLiteral(s)||complexFormula(s.slice(s.indexOf('(')+1))));
+        if(!raw&&!inline&&(lie||!inputs.some(v=>v.approximate)))return construct(d,inputs);
         const objects=inputs.slice(0,count);
         const geometry=numericFrame&&numericGeometry(name);
         if(geometry)return geometry(d,objects,kernel);
@@ -144,6 +148,10 @@ export function dynamic(tool:ToolSpecification,slots=descriptor(tool.reference.n
         if(numericFrame&&(name==='Line'||name==='Plane')&&objects.some(isIdealPoint))
           return joinPoints(objects,kernel);
         const parameters=inputs.slice(count);
+        if(section&&(inline||raw&&(raw.some(complexFormula)||parameters.some(complexInput)))){
+          const scalars=complexEquationParameters(name,raw??d.parameters.scalars!,objects,parameters,kernel);
+          return tool.evaluate({...d,parameters:{scalars}},objects,kernel);
+        }
         // Dynamic definitions (including older drawings) may encode a constant
         // radical as an expression even though the exact equation grammar
         // supports it. Keep the original slots and try the same evaluator as

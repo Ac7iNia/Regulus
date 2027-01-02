@@ -9,6 +9,8 @@ mod line_geometry;
 mod matrices;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use matrices::indexed::evaluate as evaluate_indexed;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use matrices::sparse::packed::evaluate as evaluate_sparse;
 mod octad;
 mod quadrics;
 mod symmetry;
@@ -1177,6 +1179,20 @@ fn roots(value: &Value, out: &mut Vec<crate::radical::Real>) -> Result<(), Strin
     Ok(())
 }
 
+fn projected_vectors(
+    request: &Value,
+    preflight: &mut crate::tower::FieldPreflight,
+) -> Option<(Vector4, Vector4)> {
+    let mut a = vector(&request["a"]).ok()?;
+    let mut b = vector(&request["b"]).ok()?;
+    let values = a
+        .iter_mut()
+        .chain(&mut b)
+        .flat_map(|z| [&mut z.re, &mut z.im]);
+    crate::radical::Real::project_coordinates(values, preflight)?;
+    Some((a, b))
+}
+
 fn execute(request: &Value) -> Result<Value, String> {
     if request["protocolVersion"] != 1 {
         return Err("unsupported: kernel protocol version".into());
@@ -1188,6 +1204,7 @@ fn execute(request: &Value) -> Result<Value, String> {
     // Check a single supported exact coefficient field before APIs whose
     // nonzero-pivot invariants assume every field inverse is supported.
     let mut radicals = Vec::new();
+    let mut coordinate_only = request["op"] == "equivalent";
     for key in [
         "point",
         "a",
@@ -1208,9 +1225,27 @@ fn execute(request: &Value) -> Result<Value, String> {
         if key == "scalars" && feature_tool(request["tool"].as_str().unwrap_or("")) {
             continue;
         }
+        let before = radicals.len();
         roots(&request[key], &mut radicals)?;
+        if radicals.len() != before && !matches!(key, "a" | "b") {
+            coordinate_only = false;
+        }
     }
-    crate::radical::Real::common_field(radicals.iter())?;
+    // For large nonlinear coordinates the ambient compositum can cost
+    // more to reject than validating the entire projected field. Attempt
+    // each preflight at most once, always retaining the original error
+    // when no complete replacement of the two vectors can be verified.
+    let mut preflight = crate::tower::FieldPreflight::default();
+    let project_first = coordinate_only
+        && radicals.len() > 1
+        && radicals.iter().any(crate::radical::Real::large_coordinate);
+    let checked = (!project_first).then(|| preflight.check(&radicals));
+    if coordinate_only && !matches!(checked, Some(Ok(()))) {
+        if let Some((a, b)) = projected_vectors(request, &mut preflight) {
+            return Ok(exact(json!(Point::new(a)?.equivalent(&Point::new(b)?))));
+        }
+    }
+    checked.unwrap_or_else(|| preflight.check(&radicals))?;
     match request["op"].as_str().unwrap_or("") {
         "context" => Ok(exact(
             json!({"field":"Q(i)","baseField":"Q(i)","scalarDomain":"isolated-real-complex-v1","extensions":["real-quadratic-tower","isolated-real-generator","quadratic-over-isolated"],
@@ -1394,6 +1429,7 @@ fn execute(request: &Value) -> Result<Value, String> {
 }
 
 pub fn evaluate(input: &[u8]) -> Vec<u8> {
+    let mut bytes = crate::MAX_REQUEST;
     let result = if input.len() > crate::matrix::EXTENDED_BYTES {
         Err(format!(
             "unsupported: request exceeds {} bytes",
@@ -1403,7 +1439,8 @@ pub fn evaluate(input: &[u8]) -> Vec<u8> {
         serde_json::from_slice(input)
             .map_err(|_| "unsupported: invalid JSON".to_string())
             .and_then(|v| {
-                if input.len() > crate::MAX_REQUEST && input.len() > matrices::byte_limit(&v) {
+                bytes = matrices::byte_limit(&v);
+                if input.len() > bytes {
                     return Err(format!(
                         "unsupported: request exceeds {} bytes",
                         crate::MAX_REQUEST
@@ -1412,15 +1449,133 @@ pub fn evaluate(input: &[u8]) -> Vec<u8> {
                 execute(&v)
             })
     };
-    let output = result.unwrap_or_else(|error: String| {
-        let (status, reason) = error.split_once(": ").unwrap_or(("unsupported", &error));
-        // Keep the public status and human-readable reason stable. Only
-        // tagged errors from the field operations may enable a numeric retry.
-        match status {
-            "unsupported-field" => json!({"protocolVersion":1,"status":"unsupported","limit":"number-field","reason":reason}),
-            "unsupported-scalar" => json!({"protocolVersion":1,"status":"unsupported","limit":"scalar-size","reason":reason}),
-            _ => json!({"protocolVersion":1,"status":status,"reason":reason}),
+    response(result, bytes)
+}
+
+// Exact payload strings are ASCII scalar components or short protocol tags.
+// In particular a complex pair is two separate scalars, even in a nested
+// construction result. Check the rendered forms after all normalization.
+fn check_response_scalars(value: &Value) -> Result<(), String> {
+    match value {
+        Value::String(s) => crate::check_scalar_size(s.len()),
+        Value::Array(a) => a.iter().try_for_each(check_response_scalars),
+        Value::Object(o) => o.values().try_for_each(check_response_scalars),
+        _ => Ok(()),
+    }
+}
+
+// Include framing, repeated fields and all escaping in the byte budget.
+// Stop writing before a large result could allocate an unbounded ABI buffer.
+struct ResponseBuffer {
+    data: Vec<u8>,
+    limit: usize,
+}
+
+impl std::io::Write for ResponseBuffer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.write_all(buf)?;
+        Ok(buf.len())
+    }
+
+    #[inline]
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        if buf.len() > self.limit - self.data.len() {
+            return Err(std::io::ErrorKind::WriteZero.into());
         }
-    });
+        self.data.extend_from_slice(buf);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn response(result: Result<Value, String>, bytes: usize) -> Vec<u8> {
+    let error = match result.and_then(|output| {
+        let mut buffer = ResponseBuffer {
+            data: Vec::with_capacity(128),
+            limit: bytes,
+        };
+        let written = serde_json::to_writer(&mut buffer, &output);
+        // A complete short JSON document cannot contain an oversized scalar.
+        // On overflow retain the more specific scalar limit when applicable.
+        if (written.is_err() || buffer.data.len() > crate::MAX_SCALAR)
+            && output["status"] == "exact"
+        {
+            check_response_scalars(&output["value"])?;
+        }
+        written.map_err(|_| format!("unsupported: response exceeds {bytes} bytes"))?;
+        Ok(buffer.data)
+    }) {
+        Ok(data) => return data,
+        Err(error) => error,
+    };
+    let (status, reason) = error.split_once(": ").unwrap_or(("unsupported", &error));
+    // Keep the public status and human-readable reason stable. Only
+    // tagged errors from the field operations may enable a numeric retry.
+    let output = match status {
+        "unsupported-field" => {
+            json!({"protocolVersion":1,"status":"unsupported","limit":"number-field","reason":reason})
+        }
+        "unsupported-scalar" => {
+            json!({"protocolVersion":1,"status":"unsupported","limit":"scalar-size","reason":reason})
+        }
+        _ => json!({"protocolVersion":1,"status":status,"reason":reason}),
+    };
     serde_json::to_vec(&output).expect("finite JSON response")
+}
+
+#[cfg(test)]
+mod response_bounds {
+    use super::*;
+    use crate::{MAX_REQUEST, MAX_SCALAR};
+
+    fn decode(result: Result<Value, String>, bytes: usize) -> Value {
+        serde_json::from_slice(&response(result, bytes)).unwrap()
+    }
+
+    #[test]
+    fn scalar_limit_is_per_component_and_applies_at_every_depth() {
+        let digits = "9".repeat(MAX_SCALAR);
+        let point = exact(json!({"points":[[["1","0"], [digits,digits]]]}));
+        assert_eq!(decode(Ok(point.clone()), MAX_REQUEST), point);
+        let long = format!("{digits}0");
+        for value in [
+            json!([long, "0", "0"]),
+            json!({"points":[[["1","0"], ["0",long]]]}),
+            json!({"measure":{"value":[long,"0"]}}),
+            json!({"interval":["0",long]}),
+        ] {
+            let reply = decode(Ok(exact(value)), MAX_REQUEST);
+            assert_eq!(reply["status"], "unsupported");
+            assert_eq!(reply["limit"], "scalar-size");
+            assert!(reply.get("value").is_none());
+        }
+    }
+
+    #[test]
+    fn envelope_counts_json_framing_and_preserves_existing_failures() {
+        let digits = "1".repeat(MAX_SCALAR);
+        let full = exact(json!(vec![&digits; MAX_REQUEST / MAX_SCALAR]));
+        let reply = decode(Ok(full.clone()), MAX_REQUEST);
+        assert_eq!(reply["status"], "unsupported");
+        assert!(reply.get("limit").is_none());
+        assert!(reply.get("value").is_none());
+        assert_eq!(
+            decode(Ok(full), crate::matrix::EXTENDED_BYTES)["status"],
+            "exact"
+        );
+        let value = exact(json!(["1", "2", "3"]));
+        let length = serde_json::to_vec(&value).unwrap().len();
+        assert_eq!(decode(Ok(value.clone()), length), value);
+        assert_eq!(decode(Ok(value), length - 1)["status"], "unsupported");
+        let error = decode(Err("undefined: zero denominator".into()), MAX_REQUEST);
+        assert_eq!(
+            error,
+            json!({"protocolVersion":1,"status":"undefined","reason":"zero denominator"})
+        );
+        let field = decode(Err("unsupported-field: degree".into()), MAX_REQUEST);
+        assert_eq!(field["limit"], "number-field");
+    }
 }

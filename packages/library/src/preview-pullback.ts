@@ -1,22 +1,175 @@
-import type {Equation,HomogeneousInput,KernelPort} from '@projective3d/contracts';
+import {displayRayLimits,needsRaySource,type DisplayMap,type Equation,type HomogeneousInput,type KernelPort} from '@projective3d/contracts';
 import {displayVertices,inverseFrame} from './coordinate-frame.ts';
 import {worldEquation} from './common-surface.ts';
-import {equationRevision,frameRevision} from './equation-revision.ts';
+import {equationRevision,frameRevision,worldConversions} from './equation-revision.ts';
+import {shearHistory} from './shear-motion.ts';
 import {integerPullback} from './form-factors-integer.ts';
-import {liftTerms,packWeightLift,restoredPreviewLift,termCount} from './homogenize.ts';
+import {boundedFrame,checkOrderedFrame,conditionedWeights,distinctRows} from './frame-conditioned.ts';
+import {liftAffine,liftTerms,moreTermsThan,packWeightLift,restoredPreviewLift,termCount,weightRows} from './homogenize.ts';
 import {isAlgebraicEquation} from './equations.ts';
-import {constructionLimits,numeric} from './polynomial.ts';
+import {algebraicChart} from './algebraic-preview.ts';
+import {oversizedCoefficient} from './ideal.ts';
+import {coefficient,constructionLimits,gcd,numeric,plus,times,type Rational as Q} from './polynomial.ts';
+import {difference,divide,encode,negate,one,zero} from './roots.ts';
+import {binaryWindowCoordinate} from './window-extrema.ts';
 
 // PreviewOnly. Numeric coefficients cannot be passed to an exact Equation API.
-type Term={powers:readonly number[];coefficient:number};
+type Term={powers:readonly number[];coefficient:number;rational?:NonNullable<DisplayMap['polynomial']>[number]['rational']};
 export type PreviewField={degree:number;terms:readonly Term[]};
 const fields=new WeakMap<ReturnType<typeof equationRevision>,PreviewField>();
+
+// A mixed leading term can add an entire second binomial row. Such a
+// materialized layer is too long for boundedFrame but can still collapse
+// to a few terms after the nearly parallel directions have been removed.
+type Stage={basis:NonNullable<ReturnType<typeof conditionedWeights>>;left:number;order:number[]};
+const stages=new WeakMap<ReturnType<typeof equationRevision>,Stage|null>();
+const expandedStage=worldConversions();
+function orderedStage(e:Equation,order:number[]){
+  const frame=e.frame;
+  if(!frame||order[3]===3)return e;
+  return {degree:e.degree,frame:order.map(i=>frame[i]),
+    terms:e.terms.map(t=>({powers:order.map(i=>t.powers[i]),coefficient:t.coefficient}))};
+}
+function prepareStage(e:Equation){
+  if(!e.frame||e.sourceChart||e.degree<=12||e.degree>displayRayLimits.degree||liftTerms(e)||
+    e.terms.length<=2*e.degree||e.terms.length>displayRayLimits.rows)return;
+  const key=equationRevision(e),known=stages.get(key);
+  if(known!==undefined)return known??undefined;
+  if(!isAlgebraicEquation(e)&&distinctRows(e))try{
+    // Eliminate the least used coordinate via sum(weights)=W. The
+    // identical permutation is mandatory on the ordered frame columns.
+    const axes=[0,1,2,3],high=axes.map(i=>Math.max(...e.terms.map(t=>t.powers[i])));
+    const pivot=high.lastIndexOf(Math.min(...high));
+    const order=[...axes.filter(i=>i!==pivot),pivot];
+    const local=orderedStage(e,order);
+    const work={left:8192,maxTerms:displayRayLimits.rows};
+    const basis=conditionedWeights(local,work);
+    if(basis&&basis.equation.terms.length<e.terms.length){
+      const item={basis,left:work.left,order};
+      stages.set(key,item);
+      return item;
+    }
+  }catch{/* Ordinary bounded substitution may still fit. */}
+  stages.set(key,null);
+}
+
+// The power recognizer also eliminates the last weight. Give it the
+// same low-degree pivot without changing the source or the transfer.
+export function stagedPowerInput(e:Equation){
+  const stage=prepareStage(e);
+  return stage?orderedStage(e,stage.order):e;
+}
+
+export function stagedDisplayBasis(e:Equation){
+  const stage=prepareStage(e);
+  if(!stage)return;
+  const {equation,rows}=stage.basis;
+  const matrix=rows.map(row=>row.map(q=>numeric(encode(q))));
+  if(matrix.some((r,i)=>r.some((x,k)=>!Number.isFinite(x)||!x&&rows[i][k][0])))
+    throw new Error('局部换基超出显示精度');
+  return {rows:matrix,terms:equation.terms.map(t=>({powers:t.powers.slice(),coefficient:t.coefficient}))};
+}
+
+// In a binary slice of U^(d-1)*L, normalize the pivot of U to 1.
+// The coefficient divided by C(d,k) is m_k = A*a^k + k*B*a^(k-1).
+// Its first ratio includes the slope of L. The repeated characteristic
+// root a instead follows from m_(k+2) = 2*a*m_(k+1) - a^2*m_k.
+// These few moments only propose a change of coordinates. Pull back
+// the WHOLE equation over Q, including unrelated lower layers.
+export function confluentShear(e:Equation){
+  const {degree:d,terms}=e;
+  if(e.frame||e.sourceChart||d<=12||d>displayRayLimits.degree||terms.length<=2*d||
+     terms.length>displayRayLimits.rows||!distinctRows(e))return;
+  try{
+    const axes=[0,1,2,3],coefficients=new Map<string,string>();
+    for(const {powers:p,coefficient:c} of terms){
+      if(p[0]<d-4&&p[1]<d-4&&p[2]<d-4)continue;
+      coefficients.set(p.join(),c);
+    }
+    const identity=axes.map(i=>axes.map((j):Q=>[i===j?1n:0n,1n]));
+    pivot:for(const i of [0,1,2]){
+      const p=axes.map(j=>i===j?d:0),head=coefficients.get(p.join());
+      if(!head||head.length>160)continue;
+      const a=coefficient(head);
+      if(!a[0])continue;
+      const row=identity[i].slice();
+      let repeated=false;
+      for(const j of axes)if(i!==j){
+        const moments=[a];
+        let n=1n;
+        for(let k=1;k<=4;k++){
+          p[i]=d-k;p[j]=k;
+          n=n*BigInt(d+1-k)/BigInt(k);
+          // At most four 160-digit fractions occur in a determinant.
+          // Long unrelated lower layers still participate in the pullback.
+          const c=coefficients.get(p.join());
+          if(c&&c.length>160)continue pivot;
+          moments.push(c?divide(coefficient(c),[n,1n]):zero);
+        }
+        p[i]=d;p[j]=0;
+        const [,b,c,g]=moments,two:Q=[2n,1n];
+        const det=difference(times(a,c),times(b,b));
+        repeated||=!!det[0];
+        const slope=det[0]?divide(difference(times(a,g),times(b,c)),times(two,det)):divide(b,a);
+        if(slope.some(x=>x.toString(2).length*d>=4096))continue pivot;
+        for(let k=2;k<=4;k++){
+          const predicted=times(slope,difference(times(two,moments[k-1]),times(slope,moments[k-2])));
+          if(difference(moments[k],predicted)[0])continue pivot;
+        }
+        row[j]=slope;
+      }
+      if(!repeated)continue;
+      const rows=identity.slice(),inverse=identity.slice();
+      rows[i]=row;
+      inverse[i]=row.map((v,k)=>i===k?v:negate(v));
+      const equation=integerPullback(e,inverse,{left:8192,maxTerms:displayRayLimits.rows});
+      if(equation.terms.length*4<terms.length)return {equation,rows};
+      return;
+    }
+  }catch{/* An unsuitable candidate leaves the ordinary chart available. */}
+}
+
+// A tiny positive gap at a tangency may pass any vertex residual test.
+// Resolve uncertain lattice signs before the grid creates crossing edges.
+// Use the actual binary64 site and a common positive homogeneous scale.
+export function conditionedGridSign(e:Equation,shear?:ReturnType<typeof confluentShear>){
+  const basis=shear??prepareStage(e)?.basis;
+  if(!basis)return;
+  const {equation,rows}=basis;
+  const budget='局部换基格点符号超出预算';
+  const integers=(v:Q[])=>{
+    let scale=1n;
+    for(const [,d] of v){
+      if(d<=0n||(scale=scale/gcd(scale,d)*d)>=1n<<4096n)throw new Error(budget);
+    }
+    return v.map(([n,d])=>n*(scale/d));
+  };
+  let coefficients:bigint[]|undefined;
+  return (x:number,y:number,z:number)=>{
+    const p=[binaryWindowCoordinate(x),binaryWindowCoordinate(y),binaryWindowCoordinate(z),one];
+    const u=integers(rows.map(row=>row.reduce((s,q,i)=>plus(s,times(q,p[i])),zero)));
+    if(u.some(t=>t.toString(2).length*e.degree>65536))throw new Error(budget);
+    const powers=u.map(()=>[1n]);
+    coefficients??=integers(equation.terms.map(t=>coefficient(t.coefficient)));
+    let sum=0n;
+    for(let j=0;j<equation.terms.length;j++){
+      let value=coefficients[j];
+      for(let i=0;i<4;i++){
+        const k=equation.terms[j].powers[i];
+        value*=powers[i][k]??=u[i]**BigInt(k);
+      }
+      sum+=value;
+    }
+    return sum<0n?-1:sum>0n?1:0;
+  };
+}
 
 // Curves and surfaces share one exact snapshot of a fully cloned lift.
 // Never expand a deferred packet for a key. Compare all ordered scalars,
 // including the frame, and never retain a caller's mutable result.
 let lastExpansion:{key:string;world:string}|undefined;
 const snapshotLimit=131072;
+const movingShear=shearHistory();
 function snapshotKey(e:Equation,affine?:Equation['terms']){
   if(!e.frame||e.frame.some(row=>row.some(x=>typeof x!=='string'||x.length>128)))return;
   // Rational strings contain neither ':' nor '|'. Charge the actual
@@ -31,15 +184,53 @@ function snapshotKey(e:Equation,affine?:Equation['terms']){
   }
   return rows.join('|');
 }
+
+// A single shear can change a whole binomial row on every slider tick.
+// Clear denominators once for the entire lift, including all lower layers.
+function shearLift(e:Equation,affine:Equation['terms']){
+  const d=e.degree;
+  if(!e.frame||d<16||d>64||affine.length<32||affine.length>256||
+     !moreTermsThan(e,Math.max(2*d,affine.length)))return;
+  const rows=weightRows(e.frame),entries=rows.flat().filter(([a])=>a);
+  // An invertible matrix with five entries has only one binomial row.
+  // Even the direct substitution uses <=65 terms per product and fewer
+  // than 256*4*66 + 4*12*25 + 4*64*65 operations (budget 400000).
+  if(entries.length!==5)return;
+  // Bound every partial rational sum in the direct algorithm too. A common
+  // denominator divides the product of distinct input denominators times
+  // all five matrix denominators to power d. On that scale use max(|a|,b)
+  // for each a/b, 2^d for the binomial, eight sum bits and one sign bit.
+  let bits=9+d*(1+entries.reduce((s,[a,b])=>s+Math.max(a.toString(2).length,b.toString(2).length),0));
+  const denominators=new Set<string>();
+  let numerator=0;
+  for(const {coefficient:c} of affine){
+    const k=c.indexOf('/');
+    numerator=Math.max(numerator,k<0?c.length:k);
+    if(k>=0)denominators.add(c.slice(k+1));
+  }
+  for(const b of denominators)bits+=4*b.length;
+  if(bits+4*numerator>4096)return;
+  try{
+    const convert=()=>integerPullback(liftAffine(d,affine,[0,1,2]),rows,{left:8192,maxTerms:constructionLimits.maxTerms});
+    // The union of the binomial rows fits even before any cancellation.
+    return (d+1)*affine.length<=constructionLimits.maxTerms?movingShear(e,affine,convert):convert();
+  }catch{/* Keep the ordinary ordered conversion for other lifts. */}
+}
 export function previewWorldEquation(e:Equation){
+  checkOrderedFrame(e);
   if(!e.frame||e.sourceChart)return worldEquation(e);
   const source=restoredPreviewLift(e)??e,affine=liftTerms(source);
+  const stage=prepareStage(source);
+  if(stage)try{
+    const {basis,left}=stage;
+    return expandedStage(source,undefined,()=>integerPullback(basis.equation,basis.rows,{left,maxTerms:displayRayLimits.rows}));
+  }catch{/* Keep the existing conversion for other support distributions. */}
   if((!affine&&source.terms.length<256)||isAlgebraicEquation(source))return worldEquation(source);
   // Reuse a small world result only for the same complete lift or the
   // same validated affine rows. The two keys have disjoint prefixes.
   const key=snapshotKey(source,affine);
   if(key&&lastExpansion?.key===key)return JSON.parse(lastExpansion.world) as Equation;
-  const result=worldEquation(source);
+  const result=(key&&affine?shearLift(source,affine):undefined)??worldEquation(source);
   if(key&&result.terms.length<=128&&result.terms.every(t=>t.coefficient.length<=256)){
     const world=JSON.stringify(result);
     if(key.length+world.length<=snapshotLimit)lastExpansion={key,world};
@@ -59,6 +250,7 @@ export function sparseWorldChart(e:Equation,denseRay=false){
     // A ray already admitted to dense expansion can retain the whole
     // homogeneous layer. Never use this allowance to enlarge a mesh job.
     const d=e.degree;
+    if(!denseRay||d>24&&e.terms.length<=2*d)return boundedFrame(e)?.world;
     const maxTerms=denseRay&&d<=24?(d+1)*(d+2)*(d+3)/6:Math.max(64,2*e.terms.length);
     return integerPullback(e,inverseFrame(e.frame),{left:8192,maxTerms});
   }catch{/* Keep the bounded chart evaluator for more expensive changes. */}
@@ -140,10 +332,26 @@ function expand(e:Equation,rows:number[][]):Term[]{
   return terms;
 }
 
+function attachRaySource(e:Equation,terms:Term[],errorBits=0){
+  const header=errorBits?'~'+errorBits+'|':'';
+  const size=e.terms.reduce((n,t)=>n+t.coefficient.length+2+t.powers.join().length,header.length);
+  if(size>displayRayLimits.source){
+    if(errorBits)throw new Error('代数系数射线超出显示预算');
+    return;
+  }
+  // A change of a low integer digit can round to the same double.
+  // Keep one bounded ordered source for the entire display field.
+  const source=header+e.terms.map(t=>t.powers.join()+':'+t.coefficient+'|').join('');
+  for(const [i,t] of terms.entries())t.rational=Object.freeze({
+    value:e.terms[i].coefficient,powers:Object.freeze(t.powers.slice()),...i===0&&{source,...errorBits&&{errorBits}}
+  });
+}
+
 export function previewField(e:Equation,kernel?:KernelPort):PreviewField{
+  checkOrderedFrame(e);
   // A sparse contour can have a valid mesh even when expanding every
   // picking ray in the renderer would be quadratic in a huge exponent.
-  if(e.degree>constructionLimits.maxDegree||termCount(e)>constructionLimits.maxTerms)
+  if(e.degree>constructionLimits.maxDegree||moreTermsThan(e,constructionLimits.maxTerms))
     throw new Error('射线多项式超出显示预算');
   // Reopened lifts lack the transfer packet. Reuse the exact reduction
   // before deciding that a fully expanded numeric ray is too expensive.
@@ -159,6 +367,15 @@ export function previewField(e:Equation,kernel?:KernelPort):PreviewField{
   const key=reopened?undefined:equationRevision(e,liftTerms(e));
   let field=key&&fields.get(key);
   if(!field){
+    if(e.degree>=3&&isAlgebraicEquation(e)){
+      const {world,errorBits}=algebraicChart(e);
+      const terms:Term[]=world.terms.map(t=>({powers:Object.freeze(t.powers.slice()),coefficient:numeric(t.coefficient)}));
+      attachRaySource(world,terms,errorBits);
+      for(const term of terms)Object.freeze(term);
+      field=Object.freeze({degree:e.degree,terms:Object.freeze(terms)});
+      if(key)fields.set(key,field);
+      return field;
+    }
     const sparse=sparseWorldChart(e,!exceeds);
     if(sparse&&(!exceeds||sparse.terms.length<=termCount(e))){
       field=previewField(sparse,kernel);
@@ -169,17 +386,64 @@ export function previewField(e:Equation,kernel?:KernelPort):PreviewField{
     // polynomial used for sampling. It avoids expanding thousands of
     // cancelling terms when the main thread builds its ray query.
     const lift=e.frame&&packWeightLift(e);
-    if(lift&&!lift.denseWorld)try{
-      const world=worldEquation(e);
-      if(exceeds||world.terms.length*4<lift.termCount){
+    // A non-compact mixed lift can also shrink after exact cancellation.
+    // Only admit a new high-degree ray if it fits the source support.
+    const mixed=e.frame&&!lift&&e.degree>64&&termCount(e)>2*e.degree&&
+      (liftTerms(e)??e.terms).some(t=>t.coefficient.length>1200)&&!isAlgebraicEquation(e);
+    if(lift&&!lift.denseWorld||mixed)try{
+      const world=lift?previewWorldEquation(e):worldEquation(e);
+      if(lift?exceeds||world.terms.length*4<lift.termCount:world.terms.length<=termCount(e)){
         field=previewField(world,kernel);
         if(key)fields.set(key,field);
         return field;
       }
     }catch{/* A failed exact chart still permits the bounded numeric path. */}
+    // A translated mixed form may have many more world terms than
+    // its local representation. Use an exact bounded expansion for
+    // the ray, leaving the sampled mesh in its stable local chart.
+    if(e.frame&&!lift&&e.degree>12&&e.degree<=displayRayLimits.degree&&e.terms.length>=3&&!isAlgebraicEquation(e)){
+      try{
+        const world=previewWorldEquation(e);
+        if(world.terms.length<=displayRayLimits.rows){
+          field=previewField(world,kernel);
+          if(key)fields.set(key,field);
+          return field;
+        }
+      }catch{/* The ordinary precision and expansion guards still apply. */}
+    }
     if(exceeds)throw new Error('数值换基超过显示上限');
-    const terms=e.frame?expand(e,inverse(e.frame,kernel)):
+    // Even if each denominator fits, their LCM need not. A shear raised
+    // to d can amplify a single discarded bit to an entire monomial.
+    // Require a bounded exact pullback before converting such rays.
+    const rows=e.frame&&inverse(e.frame,kernel);
+    if(rows&&!isAlgebraicEquation(e)&&(rows.some(row=>row.some(x=>Math.abs(x)>2**(53/e.degree)))||
+      (liftTerms(e)??e.terms).some(t=>t.coefficient.length>1200&&oversizedCoefficient(coefficient(t.coefficient))))){
+      try{field=previewField(worldEquation(e),kernel);}
+      catch{throw new Error('射线换基超出显示精度');}
+      if(key)fields.set(key,field);
+      return field;
+    }
+    const terms:Term[]=rows?expand(e,rows):
       e.terms.map(t=>({powers:t.powers.slice(),coefficient:numeric(t.coefficient)}));
+    // A translated power can lose every low bit when its world
+    // coefficients are rounded separately. Preserve an independent
+    // copy of each exponent vector to detect edited display buffers.
+    if(e.degree>=3&&e.degree<=displayRayLimits.degree&&terms.length>=3&&
+       terms.length<=displayRayLimits.rows&&terms.every(t=>t.powers.length===4)&&!isAlgebraicEquation(e)){
+      const values=terms.map(t=>Math.abs(t.coefficient));
+      if(needsRaySource(e.degree,terms,Math.min(...values),Math.max(...values))){
+        // Dense local lifts can collapse to a few mixed world layers.
+        // Never attach the local coefficient text to the expanded rows.
+        if(rows){
+          const world=previewWorldEquation(e);
+          if(world.frame||world.terms.length>displayRayLimits.rows)throw new Error('射线换基超出显示精度');
+          field=previewField(world,kernel);
+          if(key)fields.set(key,field);
+          return field;
+        }
+        attachRaySource(e,terms);
+      }
+    }
     for(const term of terms){
       Object.freeze(term.powers);
       Object.freeze(term);

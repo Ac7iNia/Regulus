@@ -76,5 +76,5 @@ for(const entry of entries){
   if(kind!=='movingFrame')add('OfFrame',['movingFrame'],[],true);
 }
 export function differentialInputs(t:ToolDescriptor){
-  return interactive.has(t.id)||['Tangent','OsculatingPlane','TangentPlane','TangentPlaneSphere'].includes(t.id);
+  return t.inputs[0]==='quadricSystem'||interactive.has(t.id)||['Tangent','OsculatingPlane','TangentPlane','TangentPlaneSphere'].includes(t.id);
 }

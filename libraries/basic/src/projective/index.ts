@@ -1,3 +1,9 @@
+import {infinityConicTools} from './infinity-conics.ts';
+import {infinityLocalTools} from './infinity-local.ts';
+import {infinityTetraTools} from './infinity-tetra.ts';
+import {infinityTools} from './infinity.ts';
+import {infinitySectionTools} from './infinity-sections.ts';
+import {infinityAxesTools} from './infinity-axes.ts';
 import {withPlaneAction} from './plane-action.ts';
 import {metadataOnly} from '../descriptor-mode.ts';
 import {spatialTools} from './spatial.ts';
@@ -12,6 +18,8 @@ import {rangeSpecialTools} from './range-special.ts';
 import {liftTools} from './lifts.ts';
 import {rangeTools} from './ranges.ts';
 import {ruledTools} from './ruled.ts';
+import {netTools} from './quadric-net.ts';
+import {systemTools} from './quadric-systems.ts';
 import {quarticTools} from './quartics.ts';
 import {rulingMapTools} from './ruling-map.ts';
 import {dynamicsTools} from './dynamics.ts';
@@ -106,10 +114,18 @@ export const projectiveTools:ExtensionTool[]=[
   ...projectiveMapTools(PROJECTIVE_IMPORT,worldActions),
   ...planeProjectionTools(PROJECTIVE_IMPORT),
   ...[
+    ...infinityTetraTools(PROJECTIVE_IMPORT),
+    ...infinityLocalTools(PROJECTIVE_IMPORT),
+    ...infinityConicTools(PROJECTIVE_IMPORT),
+    ...infinityTools(PROJECTIVE_IMPORT),
+    ...infinityAxesTools(PROJECTIVE_IMPORT),
+    ...infinitySectionTools(PROJECTIVE_IMPORT),
     ...rangeTools(PROJECTIVE_IMPORT),
     ...rangeSpecialTools(PROJECTIVE_IMPORT),
     ...liftTools(PROJECTIVE_IMPORT),
     ...ruledTools(PROJECTIVE_IMPORT),
+    ...netTools(PROJECTIVE_IMPORT),
+    ...systemTools(PROJECTIVE_IMPORT),
     ...quarticTools(PROJECTIVE_IMPORT),
     ...rulingMapTools(PROJECTIVE_IMPORT),
     ...dynamicsTools(PROJECTIVE_IMPORT),

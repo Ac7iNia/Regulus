@@ -3,6 +3,7 @@ import {interpolateForm,layerPolynomials} from './common-surface.ts';
 import {extensionSubstitute} from './equations.ts';
 import {pack,unpack} from './form-factors-integer.ts';
 import type {FormFactors} from './form-factors.ts';
+import type {ReductionProof} from './form-factors-proof.ts';
 import {oversizedCoefficient} from './ideal.ts';
 import type {Rational as Q} from './polynomial.ts';
 import {add,divide,negate,one,scale,trim,zero,type Poly} from './roots.ts';
@@ -62,6 +63,26 @@ export function normPower(f:Equation,m:number,field:SelectedField){
   }
 }
 
+function exactQuotient(f:Form,h:Form,field:SelectedField,work:Work){
+  const lead=Math.max(...h.keys()),head=unpack(lead);
+  const r=new Map(f),q:Form=new Map();
+  while(r.size){
+    spend(work,r.size);
+    const key=Math.max(...r.keys());
+    if(unpack(key).some((k,i)=>k<head[i]))return;
+    const c=checked(field.div(r.get(key)!,h.get(lead)!));
+    q.set(key-lead,c);
+    for(const [j,x] of h){
+      spend(work,1+c.length*x.length);
+      const k=key-lead+j;
+      put(r,k,field.mul(c,x).map(negate));
+      if(r.has(k)&&field.zero(r.get(k)!))r.delete(k);
+    }
+    if(r.has(key))return;
+  }
+  return q;
+}
+
 // If the input has content over a proper subfield, projecting its
 // coefficients to one rational basis coordinate can reveal that content.
 // Leading slices in each variable do the same for factors omitting it.
@@ -69,25 +90,6 @@ export function normPower(f:Equation,m:number,field:SelectedField){
 function contentPieces(f:Form,d:number,field:SelectedField,work:Work):Piece[]|undefined{
   if(d<=2)return [{form:f,degree:d,multiplicity:1}];
   if(d>32||f.size>256)return;
-  function quotient(h:Form){
-    const lead=Math.max(...h.keys()),head=unpack(lead);
-    const r=new Map(f),q:Form=new Map();
-    while(r.size){
-      spend(work,r.size);
-      const key=Math.max(...r.keys());
-      if(unpack(key).some((k,i)=>k<head[i]))return;
-      const c=checked(field.div(r.get(key)!,h.get(lead)!));
-      q.set(key-lead,c);
-      for(const [j,x] of h){
-        spend(work,1+c.length*x.length);
-        const k=key-lead+j;
-        put(r,k,field.mul(c,x).map(negate));
-        if(r.has(k)&&field.zero(r.get(k)!))r.delete(k);
-      }
-      if(r.has(key))return;
-    }
-    return q;
-  }
   function* proposals(){
     for(let i=0;i<4;i++){
       const terms=[...f].map(([k,x])=>({k,x,n:unpack(k)[i]}));
@@ -107,7 +109,7 @@ function contentPieces(f:Form,d:number,field:SelectedField,work:Work):Piece[]|un
     const m=min.reduce((s,k)=>s+k,0);
     if(!m)continue;
     const shift=pack(min,m),h:Form=new Map([...proposal].map(([k,x])=>[k-shift,x]));
-    const q=quotient(h);
+    const q=exactQuotient(f,h,field,work);
     if(!q)continue;
     const a=contentPieces(h,d-m,field,work),b=a&&contentPieces(q,m,field,work);
     if(a&&b)return a.concat(b);
@@ -187,14 +189,18 @@ function quadrics(field:SelectedField,f:Form,work:Work):Form[]|undefined{
 
 // Specialize on parallel lines, using a pure leading axis if available.
 // Yun's square-free layers have much smaller degrees than the input for
-// high powers. Only linear and quadratic layers need lifting here.
-function layers(e:Equation,field:SelectedField,work:Work){
+// high powers. Recover a large simple residual by exact division instead
+// of interpolating it from a grid quadratic in its degree.
+function layers(e:Equation,source:Form,field:SelectedField,work:Work){
   const d=e.degree,n=field.dimension;
   // A simple leading coefficient keeps every normalization on the grid
   // cheap, especially after an oblique change of coordinates.
   const pivot=e.terms.filter(t=>t.powers.includes(d))
     .sort((a,b)=>a.coefficient.length-b.coefficient.length)[0]?.powers.indexOf(d);
   const axes=[0,1,2,3].filter(i=>i!==(pivot??3)).concat(pivot??3);
+  const omitX=e.terms.every(t=>!t.powers[axes[0]]);
+  const omitY=e.terms.every(t=>!t.powers[axes[1]]);
+  const omitZ=e.terms.every(t=>!t.powers[axes[2]]);
   const f={degree:d,terms:e.terms.map(t=>({...t,powers:axes.map(i=>t.powers[i])}))};
   const {monic,gcd,quotient}=layerPolynomials(field,work);
   function sample(s:number,u:number,v:Q[]){
@@ -207,7 +213,6 @@ function layers(e:Equation,field:SelectedField,work:Work){
     const result=new Map<number,Poly[]>();
     for(let m=1;w.length>1;m++){
       const y=gcd(w,g),layer=quotient(w,y);
-      if(layer.length>3)return;
       if(layer.length>1)result.set(m,layer.map(checked));
       g=quotient(g,y);w=y;
     }
@@ -217,25 +222,43 @@ function layers(e:Equation,field:SelectedField,work:Work){
     const v=pivot===undefined?[integer(s),integer(u),integer(3),one]:[zero,zero,zero,one];
     const first=sample(s,u,v);
     if(!first)continue;
-    const size=Math.max(...[...first.values()].map(p=>p.length-1));
+    if(first.get(1)?.length===d+1)return;
+    const residual=first.get(1);
+    const recover=residual&&residual.length>3;
+    const lift=[...first].filter(([m])=>m!==1||!recover);
+    const size=Math.max(...lift.map(([,p])=>p.length-1));
+    // For a pure pivot a higher homogeneous layer H(X,Y,T) missing
+    // Z is determined by H(X,u,T), since u is nonzero. Interpolate
+    // H(X,u*Z,T) on Z=1 and restore Y below. Leave low layers on the
+    // original grid so a collision cannot change their fallback order.
+    const fixedY=pivot!==undefined&&omitZ&&!omitX&&!omitY&&(recover||size>2);
     const grid:Map<number,Poly[]>[][]=[];
     for(let i=0;i<=size;i++){
       grid.push([]);
       for(let j=0;j<=size-i;j++){
-        const row=i||j?sample(s+i,u+j,v):first;
+        // Keep the original axes: swapping the grid offsets can introduce
+        // collisions and change the order of factors via the norm fallback.
+        // Reuse only identical specializations along an absent coordinate.
+        const row=i&&omitX?grid[0][j]:j&&(omitY||fixedY)?grid[i][0]:i||j?sample(s+i,u+j,v):first;
         if(!row||row.size!==first.size)continue attempts;
         for(const [m,q] of first)if(row.get(m)?.length!==q.length)continue attempts;
         grid[i].push(row);
       }
     }
     const out:{form:Form;degree:number;multiplicity:number}[]=[];
-    for(const [m,q] of first){
+    for(const [m,q] of lift){
       const degree=q.length-1,form:Form=new Map();
       for(let k=0;k<n;k++){
         const table=grid.slice(0,degree+1).map((row,i)=>row.slice(0,degree+1-i).map(
           p=>p.get(m)!.map(x=>x[k]??zero)));
         if(!table.some(row=>row.some(p=>p.some(x=>x[0]))))continue;
-        for(const {powers,value} of interpolateForm(table,v,s,u,work).values()){
+        for(const term of interpolateForm(table,v,s,u,work).values()){
+          let {powers,value}=term;
+          if(fixedY){
+            if(powers[1])continue attempts;
+            value=divide(value,[BigInt(u)**BigInt(powers[2]),1n]);
+            powers=[powers[0],powers[2],0,powers[3]];
+          }
           const key=pack(axes.map((_,i)=>powers[axes.indexOf(i)]),degree);
           const x=form.get(key)??[];
           while(x.length<=k)x.push(zero);
@@ -246,6 +269,15 @@ function layers(e:Equation,field:SelectedField,work:Work){
       if(!form.size)continue attempts;
       out.push({form,degree,multiplicity:m});
     }
+    if(recover){
+      let rest=source;
+      for(const {form,multiplicity} of out)for(let k=0;k<multiplicity;k++){
+        const next=exactQuotient(rest,form,field,work);
+        if(!next?.size)continue attempts;
+        rest=next;
+      }
+      out.unshift({form:rest,degree:residual.length-1,multiplicity:1});
+    }
     return out;
   }
 }
@@ -253,7 +285,8 @@ function layers(e:Equation,field:SelectedField,work:Work){
 // Specialization can introduce accidental collisions. Nothing is
 // accepted until the complete product, including the original scalar,
 // agrees coefficient by coefficient in the selected real embedding.
-export function fieldLayers(e:Equation,field:SelectedField):FormFactors|undefined{
+export function fieldLayers(e:Equation,field:SelectedField,
+  prove:(e:Equation)=>ReductionProof|FormFactors['factors']|undefined):FormFactors|undefined{
   const work={left:500000};
   if(e.degree<1||e.terms.length*field.dimension>8192)return;
   const source:Form=new Map();
@@ -261,8 +294,8 @@ export function fieldLayers(e:Equation,field:SelectedField):FormFactors|undefine
   for(const [key,x] of source)if(field.zero(x))source.delete(key);
   if(!source.size)return;
   const dense=e.degree>2&&source.size>e.degree*5;
-  const pieces=dense?layers(e,field,work)??contentPieces(source,e.degree,field,work):
-    contentPieces(source,e.degree,field,work)??layers(e,field,work);
+  const pieces=dense?layers(e,source,field,work)??contentPieces(source,e.degree,field,work):
+    contentPieces(source,e.degree,field,work)??layers(e,source,field,work);
   if(!pieces)return;
   const scalar=source.get(Math.max(...source.keys()))!;
   let product:Form=new Map([[0,[one]]]);
@@ -283,7 +316,23 @@ export function fieldLayers(e:Equation,field:SelectedField):FormFactors|undefine
       if(old>=0)factors[old].multiplicity+=m;
       else{
         const equation={degree:degree/parts.length,terms:monic.map(([k,x])=>({powers:unpack(k),coefficient:field.encode(x)}))};
-        factors.push({equation,multiplicity:m});known.push(new Map(monic));
+        if(degree>2){
+          const proof=prove(equation);
+          // A rational layer can split further over the input field.
+          // Reprocess each proper divisor in K, including quadratics.
+          if(Array.isArray(proof)){
+            for(const {equation:h,multiplicity} of proof){
+              if(h.degree>=degree)return;
+              const form:Form=new Map();
+              for(const t of h.terms)put(form,pack(t.powers,h.degree),field.read(t.coefficient));
+              pieces.push({form,degree:h.degree,multiplicity:m*multiplicity});
+            }
+            continue;
+          }
+          if(!proof?.absolute)return;
+          factors.push({equation,multiplicity:m,proof});
+        }else factors.push({equation,multiplicity:m});
+        known.push(new Map(monic));
       }
       for(let i=0;i<m;i++)product=multiply(field,part,product,work);
     }

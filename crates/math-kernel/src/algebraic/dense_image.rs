@@ -2,8 +2,11 @@
 //! A small dyadic residual is never used as an equality decision.
 use super::*;
 
+#[path = "local_image.rs"]
+mod local_image;
+
 const BITS: usize = 192;
-const SIZE: usize = 11;
+const MAX_COLUMNS: usize = 20;
 const PRIMES: [i64; 12] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
 
 // A simple root of f modulo p lifts to Q_p. Any map in Q[X]/f
@@ -71,11 +74,12 @@ fn sample(g: &Generator) -> Option<BigInt> {
     })
 }
 
-// Fixed-size PSLQ step on 1,...,x^7,y,xy,x²y. Each value remains the
-// dot product of its integer row with the original dyadic samples.
+// PSLQ on either the original 1,...,x^7,y,xy,x²y or a trace-centered
+// basis. Each value remains the dot product of its integer row with
+// the original dyadic samples. Six to the nineteenth fits in i64.
 struct Proposal {
     h: Vec<Vec<BigInt>>,
-    rows: [[i64; SIZE]; SIZE],
+    rows: Vec<Vec<i64>>,
     values: Vec<BigInt>,
 }
 impl Proposal {
@@ -95,20 +99,28 @@ impl Proposal {
         for i in 0..3 {
             values.push(&values[i] * &y / &unit);
         }
-        let mut norms = vec![BigInt::zero(); SIZE];
+        Self::from_values(values)
+    }
+
+    fn from_values(values: Vec<BigInt>) -> Option<Self> {
+        let size = values.len();
+        if !(2..=MAX_COLUMNS).contains(&size) || values.last()?.is_zero() {
+            return None;
+        }
+        let mut norms = vec![BigInt::zero(); size];
         let mut sum = BigInt::zero();
-        for i in (0..SIZE).rev() {
+        for i in (0..size).rev() {
             sum += &values[i] * &values[i];
             norms[i] = sum.sqrt();
         }
-        let mut h = vec![vec![BigInt::zero(); SIZE - 1]; SIZE];
-        let mut rows = [[0; SIZE]; SIZE];
-        for i in 0..SIZE {
+        let mut h = vec![vec![BigInt::zero(); size - 1]; size];
+        let mut rows = vec![vec![0; size]; size];
+        for i in 0..size {
             rows[i][i] = 1;
             for j in 0..i {
                 h[i][j] = (-&values[i] * &values[j] << BITS) / (&norms[j] * &norms[j + 1]);
             }
-            if i + 1 < SIZE {
+            if i + 1 < size {
                 h[i][i] = (&norms[i + 1] << BITS) / &norms[i];
             }
         }
@@ -139,7 +151,7 @@ impl Proposal {
         }
         let delta = &self.values[i] * t;
         self.values[j] += delta;
-        for k in 0..SIZE {
+        for k in 0..self.values.len() {
             let c = t
                 .checked_mul(self.rows[i][k])?
                 .checked_add(self.rows[j][k])?;
@@ -151,33 +163,39 @@ impl Proposal {
         Some(())
     }
 
-    fn candidate(mut self) -> Option<(Poly, Poly)> {
-        for i in 1..SIZE {
+    fn candidate(self) -> Option<(Poly, Poly)> {
+        let row = self.relation(768)?;
+        let mut p: Poly = row[..8]
+            .iter()
+            .map(|&a| Q::from_integer(a.into()))
+            .collect();
+        let mut q: Poly = row[8..]
+            .iter()
+            .map(|&b| Q::from_integer((-b).into()))
+            .collect();
+        trim(&mut p);
+        trim(&mut q);
+        (!p.is_empty() && !q.is_empty()).then_some((p, q))
+    }
+
+    fn relation(mut self, steps: usize) -> Option<Vec<i64>> {
+        let size = self.values.len();
+        for i in 1..size {
             for j in (0..i).rev() {
                 self.reduce(i, j)?;
             }
         }
-        let weight = |i: usize| 6i64.pow(i as u32) * 5i64.pow((SIZE - 1 - i) as u32);
-        for _ in 0..768 {
+        let weight = |i: usize| 6i64.pow(i as u32) * 5i64.pow((size - 1 - i) as u32);
+        for _ in 0..steps {
             if let Some(i) = self.values.iter().position(|v| v.bits() <= 48) {
                 let row = &self.rows[i];
                 if row.iter().any(|v| v.unsigned_abs() >= 1 << 15) {
                     return None;
                 }
-                let mut p: Poly = row[..8]
-                    .iter()
-                    .map(|&a| Q::from_integer(a.into()))
-                    .collect();
-                let mut q: Poly = row[8..]
-                    .iter()
-                    .map(|&b| Q::from_integer((-b).into()))
-                    .collect();
-                trim(&mut p);
-                trim(&mut q);
-                return (!p.is_empty() && !q.is_empty()).then_some((p, q));
+                return Some(row.clone());
             }
             let mut j = 0;
-            for i in 1..SIZE - 1 {
+            for i in 1..size - 1 {
                 if self.h[i][i].abs() * weight(i) > self.h[j][j].abs() * weight(j) {
                     j = i;
                 }
@@ -185,7 +203,7 @@ impl Proposal {
             self.h.swap(j, j + 1);
             self.rows.swap(j, j + 1);
             self.values.swap(j, j + 1);
-            if j < SIZE - 2 {
+            if j < size - 2 {
                 let a = self.h[j][j].clone();
                 let b = self.h[j][j + 1].clone();
                 let r = (&a * &a + &b * &b).sqrt();
@@ -199,7 +217,7 @@ impl Proposal {
                     row[j + 1] = v;
                 }
             }
-            for i in j + 1..SIZE {
+            for i in j + 1..size {
                 for k in (0..i.min(j + 2)).rev() {
                     self.reduce(i, k)?;
                 }
@@ -232,6 +250,86 @@ impl Generator {
         }
         self.short_fractional_image(child)
             .or_else(|| self.dense_image(child))
+            .or_else(|| {
+                (self.degree() == child.degree())
+                    .then(|| self.trace_image(child))
+                    .flatten()
+            })
+    }
+
+    // For f=H(P) and U=P(x), Tr(y)=sum c_i Tr(U^i) determines c_0.
+    // Search for the remaining coefficients in the m-dimensional basis
+    // m*U^i-Tr(U^i), m*y-Tr(y). The trace is only a proposal: check the
+    // full original equation and the selected embedding after composition.
+    pub(in super::super) fn trace_image(&self, child: &Self) -> Option<Poly> {
+        let (n, m) = (self.degree(), child.degree());
+        if !(2..=MAX_COLUMNS).contains(&m)
+            || n > 64
+            || n * m <= EXTENDED_JOIN_LIMIT
+            || n % m != 0
+            || !small(&self.f, INPUT_BITS)
+            || !small(&child.f, INPUT_BITS)
+            || incompatible(&self.f, &child.f)
+        {
+            return None;
+        }
+        let (p, h) = if n == m {
+            (vec![Q::zero(), Q::one()], self.f.clone())
+        } else {
+            decomposition(&self.f, m)?
+        };
+        if h.len() != m + 1 {
+            return None;
+        }
+        let unit = BigInt::one() << BITS;
+        let fixed = |q: &Q| (q.numer() << BITS) / q.denom();
+        let x = sample(self)?;
+        if x.abs() > (&unit << 4usize) {
+            return None;
+        }
+        let u = p
+            .iter()
+            .rev()
+            .fold(BigInt::zero(), |v, a| v * &x / &unit + fixed(a));
+        if u.is_zero() || u.abs() > (&unit << 4usize) {
+            return None;
+        }
+        let traces = sums(&h, m - 1);
+        if !small(&traces, 512) {
+            return None;
+        }
+        let mut t = u.clone();
+        let mut values = Vec::with_capacity(m);
+        for trace in &traces[1..] {
+            values.push(m * &t - fixed(trace));
+            t = t * &u / &unit;
+        }
+        let mut constant = -&child.f[m - 1];
+        values.push(m * sample(child)? - fixed(&constant));
+        if values.iter().any(|v| v.bits() > BITS as u64 + 28) {
+            return None;
+        }
+        let row = Proposal::from_values(values)?.relation(3072.min(800000 / (m * m)))?;
+        if row[m - 1] == 0 {
+            return None;
+        }
+        let mut image = Vec::new();
+        for i in (1..m).rev() {
+            let a = Q::new(row[i - 1].into(), (-row[m - 1]).into());
+            constant -= &a * &traces[i];
+            if image.is_empty() {
+                image.push(a);
+            } else {
+                image[0] += a;
+            }
+            image = product(&image, &p);
+            if !small(&image, 512) {
+                return None;
+            }
+        }
+        image.resize(n, Q::zero());
+        image[0] += constant / integer(m);
+        self.checked_image(child, image)
     }
 
     fn dense_image(&self, child: &Self) -> Option<Poly> {
@@ -251,7 +349,10 @@ impl Generator {
         if !check[0].is_one() || check[1..].iter().any(|v| !v.is_zero()) {
             return None;
         }
-        let mut image = self.mul(&p, &inv);
+        self.checked_image(child, self.mul(&p, &inv))
+    }
+
+    fn checked_image(&self, child: &Self, mut image: Poly) -> Option<Poly> {
         if !small(&image, 8192 / child.degree() as u64)
             || self.compose(&child.f, &image).iter().any(|c| !c.is_zero())
         {

@@ -6,6 +6,7 @@ import {Linear,tr,zero} from './projective/dynamics-linear.ts';
 import {scroll,transversal,type Scroll} from './fano-scroll.ts';
 import {fanoFactors} from './fano-components.ts';
 import {algebraicTangent,DirectionField,directions} from './fano-directions.ts';
+import {coneVertex,correspondence,throughCorrespondence} from './fano-correspondence.ts';
 
 const infinite='过该点的曲面直线有无穷多条, 不能用序号选取';
 const rational=(s:string)=>/^-?\d+(?:\/[1-9]\d*)?$/.test(s);
@@ -176,6 +177,15 @@ function through(kernel:KernelPort,e:Equation,p:H):{u:H;v:H}[]{
   const partials=basis.map(axis=>arith.derivative(form,axis)),gradient=partials.map(at);
   const cone=coneLine(o,arith,form,partials,gradient,p,work);
   if(cone)return cone;
+  if(gradient.every(zero)){
+    const family=correspondence(e);
+    if(family)return throughCorrespondence(family,p,arith,work);
+    const v=coneVertex(e);
+    if(v){
+      if(o.rank([p,v])===1)throw new Error(infinite);
+      return [{u:p,v}];
+    }
+  }
   if(!rationalPoint||e.terms.some(t=>!rational(t.coefficient)))
     return algebraicTangent(e,p,gradient,arith,work);
   const point=real.map(([a])=>a),grad=gradient.map(([a])=>a);

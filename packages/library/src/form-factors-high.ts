@@ -65,11 +65,39 @@ export function separatedIrreducible(e:Equation,work:Meter){
 function rationalPrime(e:Equation,work:Meter){
   const i=e.terms[0].powers.indexOf(e.degree);
   if(i===-1)return false;
-  const rest=e.terms.slice(1);
-  for(const p of [2n,3n,5n,7n,11n,13n,17n,19n,23n,29n,31n]){
-    spend(work,rest.length);
-    if(rest.every(t=>coefficient(t.coefficient)[0]%p===0n)&&
-      rest.some(t=>!t.powers[i]&&coefficient(t.coefficient)[0]%(p*p)!==0n))return true;
+  const rest=e.terms.slice(1).map(t=>({powers:t.powers,value:coefficient(t.coefficient)}));
+  return monicEisenstein(rest,i,n=>spend(work,n));
+}
+
+// The caller has removed the unique pure monic leading power of X_i.
+// Gauss's lemma works over the other variables as well. Neither the
+// degree nor the number of variables requires a dense coefficient table.
+export function monicEisenstein(rest:{powers:readonly number[];value:Q}[],i:number,charge:(n:number)=>void){
+  let content=0n,constant=0n;
+  charge(rest.length);
+  for(const {powers,value:[a]} of rest){
+    content=gcd(content,a);
+    if(content===1n)return false;
+    if(!powers[i])constant=gcd(constant,a);
+  }
+  if(!constant)return false;
+  // Strip divisors in increasing order. Once p^2 exceeds the remainder
+  // the latter is itself prime, even when much larger than any trial.
+  // An unfinished search is never evidence of irreducibility.
+  let trials=2048;
+  for(let d=2n;content>1n&&trials-->0;d=d===2n?3n:d+2n){
+    charge(1);
+    const p=d*d>content?content:d;
+    if(content%p)continue;
+    if(constant%(p*p)){
+      charge(rest.length);
+      if(rest.every(t=>t.value[1]%p!==0n))return true;
+    }
+    do{
+      if(--trials<0)return false;
+      charge(1);
+      content/=p;
+    }while(content%p===0n);
   }
   return false;
 }

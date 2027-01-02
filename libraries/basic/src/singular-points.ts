@@ -1,6 +1,6 @@
 import type {ConstructionResult,Equation,GeometryValue,HomogeneousInput,KernelPort} from '@projective3d/contracts';
 import {complexSectionPoint,compute,intersectEquations,output,splitEquations,withRingBudget,worldEquation} from '@projective3d/library';
-import {axes,basis,equation,exactSurface,FormArithmetic,localCoordinates,pair,polynomial,type Complex,type Form} from './singular-polynomial.ts';
+import {axes,basis,equation,exactSurface,FormArithmetic,localCoordinates,pair,polynomial,rational,type Complex,type Form} from './singular-polynomial.ts';
 import {finishLocal,localType} from './singular-local.ts';
 import {embeddedEvaluator} from './singular-quotient.ts';
 import {binaryBlocks,shearedBlocks} from './singular-blocks.ts';
@@ -17,14 +17,24 @@ const cache=new WeakMap<GeometryValue,{budget:number;result:Singularities}>();
 const linearRow=(e:Equation)=>axes.map(i=>e.terms.find(t=>t.powers[i]===1)?.coefficient??'0');
 const nonzero=([re,im]:Complex)=>re!=='0'||im!=='0';
 
-function equations(v:GeometryValue):{source:Equation;plane?:Equation;other?:Equation}{
+function equations(v:GeometryValue,kernel:KernelPort):{source:Equation;plane?:Equation;other?:Equation}{
   if(v.kind!=='curve')return {source:exactSurface(v)};
   const forms=v.equations;
   if(!forms||forms.length!==2)throw new Error('曲线奇点需要两个齐次方程');
   const sameFrame=JSON.stringify(forms[0].frame)===JSON.stringify(forms[1].frame);
-  let split=v.split??splitEquations(forms[0],forms[1]);
-  if(split.status==='unknown'&&sameFrame&&forms[0].frame)
-    split=splitEquations({...forms[0],frame:undefined},{...forms[1],frame:undefined});
+  let split=v.split;
+  if(sameFrame){
+    // Here only coprimality is needed. Check that the shared chart is a
+    // projective isomorphism even if the singular locus turns out empty.
+    // Test in the input variables before expanding sparse powers in world
+    // coordinates. A failed local test still admits the world solver.
+    if(forms[0].frame)compute(kernel,{protocolVersion:1,op:'construct',tool:'Frame',points:forms[0].frame});
+    if(split?.status==='unknown'||!split&&forms[0].frame){
+      const local=splitEquations({...forms[0],frame:undefined},{...forms[1],frame:undefined});
+      if(local.status!=='unknown')split=local;
+    }
+  }
+  split??=splitEquations(forms[0],forms[1]);
   if(split.status==='shared')throw new Error('两方程含公共曲面, 不构成完全交曲线');
   if(split.status==='unknown')throw new Error('未能排除公共曲面. '+split.reason);
   const index=forms.findIndex(e=>e.degree===1);
@@ -234,7 +244,7 @@ export function inspectSingularities(v:GeometryValue,kernel:KernelPort,branchBud
   if(!Number.isSafeInteger(branchBudget)||branchBudget<1||branchBudget>96)throw new RangeError('分支展开最高重数须为 1 到 96 的整数');
   const previous=cache.get(v);
   if(previous?.budget===branchBudget)return previous.result;
-  const {source,plane,other}=equations(v);
+  const {source,plane,other}=equations(v,kernel);
   if(!plane&&!other&&!v.singularCandidates){
     const diagonal=diagonalSurface(source,kernel);
     if(diagonal){cache.set(v,{budget:branchBudget,result:diagonal});return diagonal;}
@@ -254,8 +264,26 @@ export function inspectSingularities(v:GeometryValue,kernel:KernelPort,branchBud
   if(plane)system.push({...plane,frame:undefined});
   if(!system.length||plane&&system.length===1)throw new Error('限制方程恒零, 无法定义孤立奇点');
   let scheme:SingularScheme|undefined;
+  let coneDetail:ReturnType<typeof localType>|undefined;
   function gradientSolution():GradientSolution{
     if(blocks)return blocks;
+    // For a cone the gradient equations in the other three variables
+    // are homogeneous. Any additional solution gives a line through the
+    // vertex in the affine critical locus, contradicting finite colength.
+    // This proof works without a global compositum for the coefficients.
+    if(!plane&&!other&&source.degree>=3&&source.terms.some(t=>!rational.test(t.coefficient))&&
+      source.terms.every(t=>t.powers.length===4&&t.powers.every(d=>Number.isSafeInteger(d)&&d>=0)&&
+        t.powers.reduce((a,b)=>a+b,0)===source.degree)){
+      const axis=axes.find(i=>source.terms.every(t=>!t.powers[i]));
+      if(axis!==undefined){
+        const v=basis[axis],p:HomogeneousInput=[v[0],v[1],v[2],v[3]];
+        const info=localType(source,undefined,p,{kind:'higher',rank:0});
+        if(info.multiplicity===source.degree&&info.milnor===(source.degree-1)**3){
+          coneDetail=info;
+          return {local:[p],positiveDimensional:false};
+        }
+      }
+    }
     try{return solveGradient(system,kernel);}
     catch(error){
       // The finite elimination may contain positive-dimensional
@@ -289,7 +317,7 @@ export function inspectSingularities(v:GeometryValue,kernel:KernelPort,branchBud
       const key=JSON.stringify(coordinates);
       if(seen.has(key))throw new Error('奇点候选中存在重复的射影点');
       seen.add(key);
-      const detail=blocks?.details?.get(p);
+      const detail=coneDetail??blocks?.details?.get(p);
       const known=detail?{...result,...detail}:result;
       const data=detail&&!plane?known:localType(source,plane??other,p,known,solved.lengths?.get(p),branchBudget);
       points.push({coordinates,...data});

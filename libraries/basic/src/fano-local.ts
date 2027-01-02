@@ -1,5 +1,5 @@
 import type {Equation,ExactComplexInput,HomogeneousInput,KernelPort} from '@projective3d/contracts';
-import {changeVariables,coefficient,compute,fraction,plus,Ring,times,univariate as poly,type Polynomial,type Rational} from '@projective3d/library';
+import {changeVariables,coefficient,compute,fraction,plus,Ring,standardBoxes,times,univariate as poly,type Polynomial,type Rational} from '@projective3d/library';
 import {chartSystem} from './fano-chart.ts';
 import {eliminate} from './fano-quotient.ts';
 import {axes,pair,rational} from './singular-polynomial.ts';
@@ -49,7 +49,8 @@ function chart(kernel:KernelPort,e:Equation,points:readonly HomogeneousInput[]){
 // forms. In the resulting expression every term has chart order
 // exactly p_k+p_l. Thus high powers can be omitted before expansion,
 // even when a translation caused dense cancellation in the input.
-function centre(r:Ring,e:Equation,{i,j,k,l,point}:ReturnType<typeof chart>){
+type OpenChart=Omit<ReturnType<typeof chart>,'cost'>;
+function centre(r:Ring,e:Equation,{i,j,k,l,point}:OpenChart){
   if(point.every(v=>!v[0]))return e;
   const form:Polynomial=new Map();
   for(const t of e.terms)r.append(form,[...t.powers],coefficient(t.coefficient));
@@ -108,10 +109,25 @@ function shortLength(r:Ring,e:Equation,j:number,k:number,l:number,m:number){
 // staircase accepts a truncated jet only if the last layer vanishes.
 export function fanoLocalLength(kernel:KernelPort,e:Equation,points:readonly HomogeneousInput[]){
   const r=new Ring(['a','b','c','d']);
-  const coordinates=chart(kernel,e,points),{j,k,l}=coordinates;
+  return fanoChartLength(r,e,chart(kernel,e,points));
+}
+
+export function fanoChartLength(r:Ring,e:Equation,coordinates:OpenChart){
+  const {j,k,l}=coordinates;
   const model=centre(r,e,coordinates);
   const first=Math.min(...model.terms.map(({powers:p})=>p[k]+p[l]));
   if(!first||!Number.isFinite(first))throw new Error('直线限制的局部换元未通过核验');
+  // For a homogeneous restriction any nonzero chart solution sweeps
+  // out a line through the origin. A finite quotient therefore has all
+  // its length at the origin. Use the graded basis directly for large
+  // homogeneous powers, avoiding a long truncated local staircase.
+  if(first>=4&&first<=8&&model.terms.every(({powers:p})=>p[k]+p[l]===first)){
+    const g=r.fork(r.names,'grevlex');
+    const result=standardBoxes(g,g.basis(chartSystem(model,g,j,k,l)));
+    if(result.rank!==0||result.degree<=0n||result.degree>Number.MAX_SAFE_INTEGER)
+      throw new Error('孤立直线的齐次局部商长度未决');
+    return Number(result.degree);
+  }
   const cost=model.terms.reduce((s,{powers:p})=>s+(p[k]+1)*(p[l]+1),0);
   if(first<=3&&cost>120){
     const length=shortLength(r,model,j,k,l,first);

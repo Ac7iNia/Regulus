@@ -1,7 +1,11 @@
-// Non-hot scalar verification. A binary64 is an exact multiple of 2^-1074.
+import type {KernelResponse} from '@projective3d/contracts';
+import {decimalRatio} from './binary-source.ts';
+
+// A binary64 is an exact multiple of 2^-1074.
 // Keep a further 206 fractional bits for range reduction (including the
 // largest finite angles), square roots, directed divisions and series.
 export const extraBits=206n,unit=1n<<(1074n+extraBits);
+const fractionBits=1074n+extraBits;
 type I=[bigint,bigint];
 const min=(a:bigint,b:bigint)=>a<b?a:b,max=(a:bigint,b:bigint)=>a>b?a:b;
 const exact=(x:bigint):I=>[x,x],one=exact(unit);
@@ -14,10 +18,12 @@ const pad=([a,b]:I,r:bigint):I=>[a-r,b+r];
 const times=([a,b]:I,k:bigint):I=>k>=0n?[a*k,b*k]:[b*k,a*k];
 const floor=(a:bigint,b:bigint)=>a<0n?(a-b+1n)/b:a/b; // b > 0
 const over=([a,b]:I,n:bigint):I=>[floor(a,n),-floor(-b,n)];
-const shift=(x:I,k:bigint)=>k<0n?over(x,1n<<-k):times(x,1n<<k);
-function product([a,b]:I,[c,d]:I):I{
-  const x=a*c,y=a*d,z=b*c,w=b*d;
-  return over([min(min(x,y),min(z,w)),max(max(x,y),max(z,w))],unit);
+const shift=([a,b]:I,k:bigint):I=>k<0n?[a>>-k,-(-b>>-k)]:[a<<k,b<<k];
+function product([a,b]:I,[c,d]:I,bits=fractionBits):I{
+  // Signed right shift is floor division even for negative BigInts.
+  const lo=a>=0n?(c>=0n?a*c:b*c):b<=0n?(d>=0n?a*d:b*d):min(a*d,b*c);
+  const hi=a>=0n?(d>=0n?b*d:a*d):b<=0n?(c>=0n?b*c:a*c):max(a*c,b*d);
+  return [lo>>bits,-(-hi>>bits)];
 }
 function ratio(x:I,y:I):I{
   if(y[1]<0n)return ratio(neg(x),neg(y));
@@ -40,15 +46,24 @@ function integerRoots(a:bigint,b:bigint):I{
 }
 const root=([a,b]:I)=>integerRoots(a*unit,b*unit);
 
+// Only shorten a series register when its directed unit is at most
+// one 2^-32 fraction of the requested tail. Range reduction, powers of
+// two and returned endpoints remain in the original fixed-point units.
+function seriesShift(limit:bigint){
+  return limit>=1n<<1056n?1024n:limit>=1n<<800n?768n:0n;
+}
+
 // atan or atanh. On |z|<=1/2 the tail after degree n-2 is bounded
 // by 4/3 |z|^n / n. Terminate on the enclosed power, not a float.
 function odd(z:I,alternating:boolean,limit:bigint){
   if(mag(z)>unit/2n)throw new RangeError('反函数约化失败');
-  const square=product(z,z),step=alternating?neg(square):square;
+  const drop=seriesShift(limit),work=fractionBits-drop;
+  z=shift(z,-drop);limit>>=drop;
+  const square=product(z,z,work),step=alternating?neg(square):square;
   let sum=z,p=z;
   for(let n=3n;n<1500n;n+=2n){
-    p=product(p,step);
-    if(mag(p)<=limit)return pad(sum,2n*mag(p));
+    p=product(p,step,work);
+    if(mag(p)<=limit)return shift(pad(sum,2n*mag(p)),drop);
     sum=plus(sum,over(p,n));
   }
   throw new RangeError('反函数级数超过预算');
@@ -85,14 +100,28 @@ function reduce(x:bigint,p:I){
   if(mag(z)>unit)throw new RangeError('初等函数约化失败');
   return {k,z};
 }
+// Sine and cosine share both series, as do the three exponential
+// functions at x and -x. Keep only the two endpoints and their negatives.
+type Terms={lo:bigint;hi:bigint;bits:bigint;even:I;odd:I};
+const circular:Terms[]=[],exponential:Terms[]=[];
 function series(z:I,trig:boolean,bits:bigint){
   // |z|<=1. Successive terms after the first are at most half the
   // preceding one. Twice the next term encloses either omitted tail.
-  let even=one,odd=exact(0n),term=one;
-  const limit=tolerance(z,bits);
-  for(let i=1n;i<=128n;i++){
-    term=over(product(term,z),i);
-    if(mag(term)<=limit)return [pad(even,2n*mag(term)),pad(odd,2n*mag(term))];
+  const memo=trig?circular:exponential,[lo,hi]=z;
+  for(const pair of memo)if(pair.lo===lo&&pair.hi===hi&&pair.bits===bits)return pair;
+  const target=tolerance(z,bits),drop=seriesShift(target),limit=target>>drop,work=fractionBits-drop;
+  z=shift(z,-drop);
+  let even=exact(1n<<work),odd=exact(0n),term=even;
+  const terms=bits>384n?256n:128n;
+  for(let i=1n;i<=terms;i++){
+    term=over(product(term,z,work),i);
+    if(mag(term)<=limit){
+      const r=2n*mag(term);
+      const pair={lo,hi,bits,even:shift(pad(even,r),drop),odd:shift(pad(odd,r),drop)};
+      if(memo.length===4)memo.shift();
+      memo.push(pair);
+      return pair;
+    }
     const t=trig&&(i&2n)?neg(term):term;
     if(i%2n)odd=plus(odd,t);else even=plus(even,t);
   }
@@ -100,18 +129,39 @@ function series(z:I,trig:boolean,bits:bigint){
 }
 function exp(x:bigint,bits:bigint){
   if(x>711n*unit||x< -746n*unit)throw new RangeError('指数超出有限范围或下溢');
-  const {k,z}=reduce(x,ln2()),[a,b]=series(z,false,bits);
-  return shift(plus(a,b),k);
+  const {k,z}=reduce(x,ln2()),{even,odd}=series(z,false,bits);
+  return shift(plus(even,odd),k);
 }
-function trig(op:string,center:bigint,r:bigint,bits:bigint){
-  const {k,z}=reduce(center,halfPi()),[c,s]=series(z,true,bits);
-  const all=[s,c,neg(s),neg(c)];
-  // Both sine and cosine have a global Lipschitz constant of one.
-  function component(i:bigint):I{
-    const [a,b]=all[Number(i&3n)];
-    return [max(-unit,a-r),min(unit,b+r)];
+function trig(op:string,lo:bigint,hi:bigint,bits:bigint):I{
+  const period=halfPi(),tangent=op==='tan';
+  if(hi-lo>=8n*unit){
+    if(tangent)throw new RangeError('正切区间含极点');
+    return [-unit,unit];
   }
-  return op==='sin'?component(k):op==='cos'?component(k+1n):ratio(component(k),component(k+1n));
+  function endpoint(x:bigint){
+    const {k,z}=reduce(x,period),{even:c,odd:s}=series(z,true,bits);
+    const all=[s,c,neg(s),neg(c)],sin=all[Number(k&3n)],cos=all[Number((k+1n)&3n)];
+    if(tangent)return ratio(sin,cos);
+    const [a,b]=op==='sin'?sin:cos;
+    return [max(-unit,a),min(unit,b)] as I;
+  }
+  const a=endpoint(lo);
+  if(lo===hi)return a;
+  const b=endpoint(hi);
+  let lower=min(a[0],b[0]),upper=max(a[1],b[1]);
+  // Reduced midpoint has absolute value <= 1, half-width <= 4.
+  // Since pi/2 > 3/2, only these seven quarter turns can meet the box.
+  // Include every possible extremum and reject even an undecidable pole.
+  const {k}=reduce((lo+hi)>>1n,period);
+  for(let j=k-3n;j<=k+3n;j++){
+    const phase=(op==='cos'?j+1n:j)&3n;
+    if(!(phase&1n))continue;
+    const [left,right]=times(period,j);
+    if(left>hi||right<lo)continue;
+    if(tangent)throw new RangeError('正切区间含极点');
+    if(phase===1n)upper=unit;else lower=-unit;
+  }
+  return [lower,upper];
 }
 
 function point(op:string,x:bigint,bits:bigint):I{
@@ -134,6 +184,10 @@ function point(op:string,x:bigint,bits:bigint):I{
     case 'atan':return atan(a,bits);
     case 'asin':case 'acos':{
       if(abs(x)===unit)return times(halfPi(),op==='asin'?sign:1n-sign);
+      // Near +1 avoid subtracting nearly equal angles. The small
+      // difference 1-x is exact in fixed-point units.
+      if(op==='acos'&&x>unit/2n)
+        return times(atan(root(ratio(minus(one,a),plus(one,a))),bits),2n);
       const angle=times(atan(ratio(a,plus(one,root(minus(one,product(a,a))))),bits),2n);
       return op==='asin'?angle:minus(halfPi(),angle);
     }
@@ -154,8 +208,7 @@ export function elementaryRange(op:string,center:bigint,radius:bigint):I{
   return apply(op,[x-r,x+r],192n);
 }
 function apply(op:string,[lo,hi]:I,bits:bigint):I{
-  const center=(hi+lo)>>1n;
-  if(op==='sin'||op==='cos'||op==='tan')return trig(op,center,hi-center,bits);
+  if(op==='sin'||op==='cos'||op==='tan')return trig(op,lo,hi,bits);
   const a=point(op,lo,bits);
   if(lo===hi)return a;
   // Each remaining operation is monotone on its domain or has only
@@ -165,9 +218,33 @@ function apply(op:string,[lo,hi]:I,bits:bigint):I{
   return [lower,max(a[1],b[1])];
 }
 
+// The real-interval protocol returns dyadic endpoints at a common
+// working precision (possibly reduced). Verify the requested width in
+// integers before converting either endpoint to the replay scale.
+function embedding(response:KernelResponse,bits:number):I{
+  if(!response||response.protocolVersion!==1||response.status!=='exact'||
+    !Number.isSafeInteger(bits)||bits<1||bits>1024)throw new RangeError('精确实数区间不可用');
+  const source=response.value as {bits:number;workBits:number;interval:unknown}|null;
+  const work=source?.workBits,pair=source?.interval;
+  if(source?.bits!==bits||work===undefined||!Number.isSafeInteger(work)||work<bits||work>10240||
+    !Array.isArray(pair)||pair.length!==2||!Object.hasOwn(pair,0)||!Object.hasOwn(pair,1))
+    throw new RangeError('精确实数区间无效');
+  const denominator=1n<<BigInt(work);
+  function read(text:unknown){
+    if(typeof text!=='string'||text.length>12288||!/^-?\d+(?:\/[1-9]\d*)?$/.test(text))
+      throw new RangeError('精确实数端点无效');
+    const [p,q=1n]=text.split('/').map(BigInt);
+    if(denominator%q)throw new RangeError('精确实数端点精度不一致');
+    return p*(denominator/q);
+  }
+  const a=read(pair[0]),b=read(pair[1]);
+  if(a>b||((b-a)<<BigInt(bits))>denominator)throw new RangeError('精确实数区间宽度无效');
+  return shift([a,b],fractionBits-BigInt(work));
+}
+
 // Exact operands enter once. A caller may ask for a rounded image at
 // any node, but subsequent operations read the original integer endpoints.
-export function fixedReplay<T>(convert:(bounds:I)=>T){
+export function fixedReplay<T>(convert:(bounds:I)=>T,bits:384n|768n|1152n=384n){
   const slots:I[]=[],limit=1n<<4096n;
   const load=(i:number)=>{
     if(!Number.isSafeInteger(i)||!slots[i])throw new RangeError('高精度表达式寄存器无效');
@@ -189,15 +266,26 @@ export function fixedReplay<T>(convert:(bounds:I)=>T){
     return keep(y);
   }
   return {
+    dyadic(subnormalUnits:bigint){
+      if(typeof subnormalUnits!=='bigint'||abs(subnormalUnits)>=1n<<2099n)
+        throw new RangeError('双字输入超过数值范围');
+      return keep(exact(subnormalUnits<<extraBits));
+    },
+    embedding:(response:KernelResponse,bits:number)=>keep(embedding(response,bits)),
     literal(text:string){
       if(text==='pi')return keep(times(halfPi(),2n));
-      if(text==='e')return keep(exp(unit,384n));
-      if(text.length>2049||!/^[-+]?\d+(?:\/\d+)?$/.test(text))throw new RangeError('高精度重算需要精确有理输入');
-      const [p,q=1n]=text.split('/').map(BigInt);
-      if(!q)throw new RangeError('分母为零');
+      if(text==='e')return keep(exp(unit,bits));
+      // Preserve the existing larger combined budget for exact integer
+      // strings. Decimal operands share the primary converter's bounds.
+      if(typeof text==='string'&&text.length<=2049&&/^[-+]?\d+(?:\/\d+)?$/.test(text)){
+        const [p,q=1n]=text.split('/').map(BigInt);
+        if(!q)throw new RangeError('分母为零');
+        return keep(over(exact(p*unit),q));
+      }
+      const {p,q}=decimalRatio(text);
       return keep(over(exact(p*unit),q));
     },
-    unary:(op:string,a:number)=>keep(apply(op,load(a),384n)),
+    unary:(op:string,a:number)=>keep(apply(op,load(a),bits)),
     power:(a:number,n:number)=>power(load(a),n),
     binary(op:string,a:number,b:number){
       const x=load(a),y=load(b);

@@ -5,6 +5,7 @@ import {pieceSelected} from './preselection';
 import {type SnapProbe,type GridSnap,type ConstructionGuide} from './constructionGuide.ts';
 import {pointGuide} from './pointGuide.ts';
 import {DepthPeeling} from './depthPeeling.ts';
+import {DisplayPass} from './display-pass.ts';
 import {type PublicationArt,type PublicationOptions,type PublicationInfo,type PublicationFrame} from './publication.ts';
 import {ArtStudio} from './artStudio.ts';
 import {previewArt} from './surfaceMaterials.ts';
@@ -113,6 +114,7 @@ export interface ViewportInteraction {
   requestPickDetail?(id:string,center:DisplayVector3,revision:number):void;
   orientation?(matrix:readonly number[]):void;
   mode(id: string): DragMode;
+  preserveSelectionOnDrag?(id:string):boolean;
   select(id: string|null): void;
   labelContent?(text:string):Node|undefined;
   labelMove?(id:string,offset:readonly [number,number],direction?:FrameDirection):void;
@@ -172,6 +174,7 @@ export function createViewport(
   let frame:number|undefined;
   let picking:ReturnType<typeof viewportPicking>|undefined;
   const peeling=new DepthPeeling();
+  const displayPass=new DisplayPass();
   let studio:ArtStudio|undefined;
   function releaseStudio(){studio?.dispose();studio=undefined;}
   const navigation=viewportCamera(view,()=>publishSize());
@@ -186,7 +189,15 @@ export function createViewport(
     const {markers,layers,liveMaterials}=batches;
     const render=()=>layers.render(gpu,scene,view.camera,faces.visible,markers,
       sheets=>peeling.render(gpu,scene,view.camera,sheets,markers,batches.gridMesh,view.publishing?view.controls?.target:undefined));
-    if(!art&&!(liveMaterials&&faces.visible)&&!hasSky())return render();
+    if(!art&&!(liveMaterials&&faces.visible)&&!hasSky()){
+      if(!view.publishing){
+        if(faces.visible&&layers.needsPeeling&&view.currentSnapshot.maps?.some(m=>m.kind==='surface'))
+          return displayPass.draw(gpu,render);
+        displayPass.dispose();
+      }
+      return render();
+    }
+    if(!view.publishing)displayPass.dispose();
     studio??=new ArtStudio();
     studio.render(gpu,scene,view.camera,art,view.currentSnapshot,{faceMeshes,surfaceMeshes,quadrics,mapMeshes},
       view.width,view.height,view.camera.position.distanceTo(view.controls?.target??scene.position),
@@ -331,7 +342,7 @@ export function createViewport(
       if(view.disposed)return;
       view.disposed=true;
       if (frame !== undefined) cancelAnimationFrame(frame);
-      picking?.dispose();output.dispose();releaseStudio();peeling.dispose();
+      picking?.dispose();output.dispose();releaseStudio();peeling.dispose();displayPass.dispose();
       batches.dispose();annotations.dispose();navigation.dispose();
       view.renderer?.domElement.remove();
       // Pending initialization remains responsible for its own renderer.

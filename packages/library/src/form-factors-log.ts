@@ -1,4 +1,5 @@
-import {oversizedCoefficient,type Ring} from './ideal.ts';
+import {constant,oversizedCoefficient,type Ring} from './ideal.ts';
+import {simpleSection} from './form-factors-orbits.ts';
 import {plus,times,type Polynomial as P,type Rational as Q} from './polynomial.ts';
 import {divide,negate,one,zero} from './roots.ts';
 
@@ -58,7 +59,36 @@ function* support(r:Ring,f:P){
 // Incremental column reduction of F(d_j G_i-d_i G_j)-G_i F_j+G_j F_i.
 // Track the same operations on the unit columns to recover every kernel
 // vector. A missing pivot is never interpreted as a numerical tolerance.
-export function closedForms(r:Ring,f:P){
+//
+// For square-free F the bound above is exact. Take a generic linear
+// coordinate t giving F full degree d and work over the algebraic closure
+// of C(the other variables). In the partial fraction expansion of G_t/F
+// all poles are simple. Closedness says its derivative in any other
+// variable is a t-derivative, hence has zero residues. Thus each residue
+// is constant in characteristic zero. Conjugacy over C(the other variables)
+// makes it constant across the roots of each absolute factor H. Subtract
+// those constants times dH/H. The t-component vanishes and closedness
+// makes the other components independent of t. They too vanish since
+// their numerators have degree < d. The defining matrix has rational
+// entries, so scalar extension does not change its rank.
+export function closedForms(r:Ring,f:P,partition?:P[]):P[][]{
+  // An optional rational partition permits independent replay on
+  // smaller matrices. Trust neither its product nor its coprimality.
+  // For square-free F the proof above identifies the global kernel
+  // with the direct sum of the block kernels. Multiplying the i-th
+  // block's numerators by F/F_i restores the original denominator.
+  if(partition&&partition.length>1){
+    const d=Math.max(...[...f.values()].map(t=>t.powers.reduce((s,k)=>s+k,0)));
+    if(partition.length>d||partition.some(constant))throw new Error('闭形式核分块次数不符');
+    const product=partition.reduce((q,p)=>r.mul(q,p),r.scalar());
+    const scalar=divide(r.leading(f).value,r.leading(product).value);
+    if(r.sub(f,r.scale(product,scalar)).size)throw new Error('闭形式核分块乘回不一致');
+    if(!simpleSection(r,f,d))throw new Error('闭形式核分块未通过无重截线校验');
+    return partition.flatMap((p,i)=>{
+      const rest=partition.reduce((q,h,j)=>i===j?q:r.mul(q,h),r.scalar(scalar));
+      return closedForms(r,p).map(row=>row.map(g=>r.mul(rest,g)));
+    });
+  }
   const labels=new Map<string,number>(),order:string[]=[],variables:{i:number;powers:number[]}[]=[];
   const pivots=new Map<number,{column:Column;combo:Column}>(),forms:P[][]=[];
   const active=r.names.map((_,i)=>i).filter(i=>[...f.values()].some(t=>t.powers[i]));

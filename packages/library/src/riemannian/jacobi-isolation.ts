@@ -3,8 +3,8 @@ import {ball,ballBinary,type NumericBall as B} from '../numeric/ball.ts';
 import {intervalValues} from '../numeric/validated-taylor.ts';
 import type {ConjugateEvent} from './conjugate.ts';
 import {jacobiSource,type JacobiResult} from './jacobi.ts';
-import {doubleCrossing} from './jacobi-symmetry.ts';
-import {census} from './jacobi-census.ts';
+import {doubleCrossing,spectralWindow} from './jacobi-symmetry.ts';
+import {census,JacobiResolutionError} from './jacobi-census.ts';
 import type {SeparateTimes} from './jacobi-periods.ts';
 
 const zero=dd(0),half=dd(.5),origin=ball(0,0,'dd');
@@ -46,7 +46,7 @@ function project(frame:NonNullable<JacobiResult['validationFrame']>,chart:number
 }
 
 type Bracket={left:DD;right:DD;clusterCount?:number;multiplicity?:number;
-  proof?:'isotropic'|'commensurate'|'inertia'|'determinant'}&Partial<SeparateTimes>;
+  proof?:'isotropic'|'commensurate'|'inertia'|'determinant'|'spectral'}&Partial<SeparateTimes>;
 export type JacobiWindow={from:DD;to:DD};
 const middle=(a:DD,b:DD)=>ddMul(half,ddAdd(a,b));
 const shifted=(p:B[],u:B[],s:number)=>s?p.map((x,i)=>add(x,mul(ball(s,0,'dd'),u[i]))):p;
@@ -172,12 +172,13 @@ export function isolateJacobi(path:JacobiResult,events:ConjugateEvent[],width:nu
         throw new RangeError('共轭簇计数无法通过区间验证');
       const witness=doubleCrossing(box!,left,right);
       const proof=typeof witness==='string'?witness:undefined;
-      const pair=proof?undefined:split(left,right,tally.shift);
+      const modes=typeof witness==='object'?witness:undefined;
+      const pair=proof||modes?.ddCollapsed?undefined:split(left,right,tally.shift);
       if(pair)for(const b of pair){
         brackets.push(b);
         verified.push({time:middle(b.left,b.right),multiplicity:1,width:ddSub(b.right,b.left).hi});
       }else{
-        const separate=typeof witness==='object'?witness:undefined;
+        const separate=modes?.times;
         brackets.push({left,right,clusterCount:2,...proof&&{multiplicity:2,proof},...separate});
         verified.push(proof?event:{...event,time:middle(left,right),width:ddSub(right,left).hi,
           clusterCount:2,...separate&&{distinctCount:2}});
@@ -188,8 +189,19 @@ export function isolateJacobi(path:JacobiResult,events:ConjugateEvent[],width:nu
     let a=flip(window.from),b=flip(window.to);
     if(ddSub(a,b).hi>0)[a,b]=[b,a];
     if(a.hi<0||ddSub(b,end).hi>0)throw new RangeError('共轭查询区间越界');
-    census(a,b,width,read,count===4?crossings:undefined,(left,right,multiplicity)=>
-      record(left,right,{time:middle(left,right),width:ddSub(right,left).hi,multiplicity}));
+    try{
+      census(a,b,width,read,count===4?crossings:undefined,(left,right,multiplicity)=>
+        record(left,right,{time:middle(left,right),width:ddSub(right,left).hi,multiplicity}));
+    }catch(error){
+      if(!(error instanceof JacobiResolutionError)||count!==4)throw error;
+      const direct=spectralWindow(box,a,b);
+      if(!direct)throw error;
+      // Replace the entire census, never append to a partial traversal.
+      brackets.splice(0,brackets.length,...direct);
+      verified.length=0;
+      for(const {left,right,multiplicity} of direct)
+        verified.push({time:middle(left,right),width:ddSub(right,left).hi,multiplicity});
+    }
     if(reverse){
       verified.reverse().forEach(e=>{e.time=flip(e.time);});
       brackets.reverse().forEach(b=>{

@@ -1,8 +1,8 @@
-import type {ConstructionResult,Equation,ExactComplexInput as Z,FamilyMember,HomogeneousInput as H,KernelPort,MatrixValue} from '@projective3d/contracts';
-import {coefficient,compute,Ring,selectedField,univariate as poly,worldEquation} from '@projective3d/library';
+import {mathLimits,type ConstructionResult,type Equation,type ExactComplexInput as Z,type FamilyMember,type HomogeneousInput as H,type KernelPort,type MatrixValue} from '@projective3d/contracts';
+import {coefficient,compute,hasFrameShape,Ring,SelectedComplexField,selectedField,univariate as poly,worldEquation} from '@projective3d/library';
 import {modelImage} from './classic-cubics.ts';
-import {basis,FormArithmetic,pair,type Complex as ScalarPair} from './singular-polynomial.ts';
-import {zero} from './projective/dynamics-linear.ts';
+import {basis,FormArithmetic,pair,rational,type Complex as ScalarPair} from './singular-polynomial.ts';
+import {Linear,zero} from './projective/dynamics-linear.ts';
 
 export interface SurfaceLine {
   u:H;
@@ -18,9 +18,44 @@ const add=(a:Complex,b:Complex):Complex=>[poly.add(a[0],b[0]),poly.add(a[1],b[1]
 const unit:Complex=[[poly.one],[]];
 const one:Binary=new Map([[0,unit]]);
 
+export class LineFrameError extends Error {}
+const scalar=(s:unknown)=>typeof s==='string'&&s.length>0&&s.length<=mathLimits.scalar;
 export function frameMatrix(kernel:KernelPort,frame:readonly H[]):MatrixValue{
+  // Both the 4 by 4 rank test and its exterior square must refer to
+  // precisely the same four columns, including after deserialization.
+  if(!hasFrameShape(frame))throw new LineFrameError('标架需要四个齐次顶点');
   const columns=frame.map(point=>[...compute(kernel,{protocolVersion:1,op:'affine-real',point}) as string[],'1']);
   return {dimension:0,entries:[0,1,2,3].map(i=>columns.map(c=>c[i]))};
+}
+
+export function independentFrame(kernel:KernelPort,e:Equation){
+  if(e.frame===undefined)return;
+  try{
+    const m=frameMatrix(kernel,e.frame).entries;
+    if(new Linear(kernel).rank(m)===4)return m;
+  }catch(error){
+    if(error instanceof Error||!error||typeof error!=='object'||!('status' in error))throw error;
+    throw new LineFrameError('标架顶点未通过有限实点和线性无关核验',{cause:error});
+  }
+  throw new LineFrameError('标架的四个顶点线性相关');
+}
+
+export function rationalLineForm(e:Equation){
+  if(!e||!Number.isSafeInteger(e.degree)||e.degree<1||!Array.isArray(e.terms)||!e.terms.length)return false;
+  const powers=new Set<string>();
+  for(const t of e.terms){
+    if(!t||!scalar(t.coefficient)||!rational.test(t.coefficient)||/^-?0+(?:\/|$)/.test(t.coefficient)||
+      !Array.isArray(t.powers)||t.powers.length!==4)return false;
+    let degree=0;
+    for(const k of t.powers){
+      if(!Number.isSafeInteger(k)||k<0)return false;
+      degree+=k;
+    }
+    const key=t.powers.join();
+    if(degree!==e.degree||powers.has(key))return false;
+    powers.add(key);
+  }
+  return true;
 }
 
 // Expand in s,t over the chosen real embedding adjoined with i. An algebraic
@@ -78,6 +113,38 @@ function verifier(e:Equation,atoms:string[],work:Ring){
   };
 }
 
+// A radical over an isolated root only matches the inner alg atom in
+// atomsOf. Read both endpoints in one selected tower, preserving the
+// embedding and the sign of each radical. Check all d+1 coefficients.
+function verifyExtension(e:Equation,{u,v}:SurfaceLine,work:Ring){
+  const field=new SelectedComplexField([...u,...v,...e.terms.map(t=>t.coefficient)]);
+  type Element=ReturnType<typeof field.read>;
+  const empty=field.read('0'),one=field.read('1');
+  function product(a:Element[],b:Element[]){
+    work.spend(a.length*b.length*field.dimension);
+    const out=Array<Element>(a.length+b.length-1).fill(empty);
+    for(const [i,x] of a.entries())if(x!==empty)for(const [j,y] of b.entries())if(y!==empty){
+      const t=field.mul(x,y);
+      out[i+j]=out[i+j]===empty?t:field.add(out[i+j],t);
+    }
+    return out;
+  }
+  const read=(z:Z)=>zero(z)?empty:field.read(z);
+  const powers=u.map((x,i)=>[[one],[read(x),read(v[i])]]);
+  const coefficients=Array<Element>(e.degree+1).fill(empty);
+  for(const t of e.terms){
+    let row=[field.read(t.coefficient)];
+    t.powers.forEach((n,k)=>{
+      if(!n)return;
+      const table=powers[k];
+      while(table.length<=n)table.push(product(table.at(-1)!,table[1]));
+      row=product(row,table[n]);
+    });
+    row.forEach((a,i)=>coefficients[i]=field.add(coefficients[i],a));
+  }
+  if(coefficients.some(a=>!field.zero(a)))throw new Error('直线代入曲面方程未通过恒零核验');
+}
+
 export function certifiedLineFamily(kernel:KernelPort,equation:Equation,lines:readonly SurfaceLine[],space:'world'|'local'='world'):ConstructionResult{
   try{
     const e=space==='world'?worldEquation(equation):equation,work=new Ring(['s','t']);
@@ -122,6 +189,10 @@ export function certifiedLineFamily(kernel:KernelPort,equation:Equation,lines:re
       }
       const entries=[...line.u,...line.v].flatMap(components);
       const atoms=[...new Set([...fixed,...entries.flatMap(atomsOf)])].sort(),key=atoms.join('|');
+      if(e.degree<=12&&entries.some(s=>s.includes('sqrt(alg(extended;'))){
+        verifyExtension(e,line,work);
+        continue;
+      }
       if(e.degree===3&&atoms.some(s=>s.startsWith('alg(')&&s.split(';').length>4)){
         verifyPolar(line.u,line.v);verifyPolar(line.v,line.u);
         continue;
@@ -130,7 +201,7 @@ export function certifiedLineFamily(kernel:KernelPort,equation:Equation,lines:re
       // generator may exceed the primitive-element budget together.
       // Keep the kernel's chosen embedding. A binary form of degree d
       // is zero iff it vanishes at d+1 distinct projective parameters.
-      if(e.degree<=12&&(entries.some(s=>s.includes('sqrt(sqrt('))||
+      if(e.degree<=12&&(entries.some(s=>s.includes('sqrt(sqrt(')||s.includes('sqrt(alg('))||
           atoms.some(s=>s.startsWith('alg('))&&atoms.some(s=>s.startsWith('sqrt(')))){
         verifyPoint(line.u);verifyPoint(line.v);
         for(let i=1;i<e.degree;i++)verifyPoint(line.u.map((z,j)=>{

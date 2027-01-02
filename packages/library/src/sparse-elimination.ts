@@ -3,6 +3,7 @@ import {constant,leading} from './ideal.ts';
 import {isZero,meanSplit,type Pair,type PolynomialMatrix} from './polynomial-matrix.ts';
 import type {Polynomial as P} from './polynomial.ts';
 import {divide,encode,one} from './roots.ts';
+import {reduceStack} from './rank-reduction.ts';
 
 type Operation=NonNullable<GeometryValue['linearProblem']>['operation'];
 type Entry=readonly [T,T];
@@ -107,7 +108,10 @@ export function sparseElimination(matrix:PolynomialMatrix,operation:Operation,so
     const remaining=rows.slice(pivots.length).flatMap(row=>[...row.values()]);
     return {pivots,remaining,denominator,sign,last};
   }
-  const groups=components(matrix);
+  // Remove only parameter-independent row relations. Preserve the original
+  // height for Rref padding and the complete pole set for substitutions.
+  const reduced=reduceStack(matrix),rows=reduced??matrix.rows;
+  const groups=components(reduced?{...matrix,m:rows.length,rows}:matrix);
   const split=matrix.large&&(counting||rhs)?meanSplit(matrix):undefined;
   function meanBlock({mean,difference,off,transformed}:NonNullable<typeof split>){
     const last=mul(mean,difference),denominator=divisor(last);
@@ -126,7 +130,7 @@ export function sparseElimination(matrix:PolynomialMatrix,operation:Operation,so
     return {pivots,remaining:[] as Pair[],denominator,sign:1,last};
   }
   const blocks=split&&!isZero(split.mean)&&!isZero(split.difference)?[meanBlock(split)]:
-    groups.map(({indices,columns})=>eliminate(indices.map(i=>new Map(matrix.rows[i])),columns));
+    groups.map(({indices,columns})=>eliminate(indices.map(i=>new Map(rows[i])),columns));
   const pivots=blocks.flatMap(b=>b.pivots).sort((a,b)=>a.column-b.column);
   const rank=pivots.length;
   const contradiction=blocks.flatMap(b=>b.remaining).sort((a,b)=>score(a)-score(b))[0];

@@ -3,6 +3,7 @@ import {basicLibrary,compute,geometryRequest,implicitPreview,output,parseEquatio
 import {metadataOnly} from './descriptor-mode.ts';
 import {certifiedLineFamily,frameMatrix,pluckerFamily} from './classic-lines.ts';
 import {fanoDimension,fanoLines,fanoSupport,verifiedFanoFamily} from './fano-lines.ts';
+import {withCubicProjection} from './fano-projective-real.ts';
 import {fanoFiber} from './fano-fiber.ts';
 import {componentResult} from './fano-components.ts';
 import {rulingFamily,rulingLine} from './fano-ruling.ts';
@@ -167,7 +168,8 @@ const evaluate:Evaluate=(d,[input,point,second],kernel)=>{
         return support?result:pluckerFamily(kernel,members.filter(m=>m.real));
       }
       if(id!=='SurfaceLines'&&model!=='clebsch'&&model!=='cayley')
-        return id==='FanoLines'?fanoLines(kernel,equation):selected(fanoSupport(kernel,equation));
+        return withCubicProjection(kernel,equation,id,()=>id==='FanoLines'?
+          fanoLines(kernel,equation):selected(fanoSupport(kernel,equation)));
       if(model!=='clebsch'&&model!=='cayley')
         return {status:'unsupported',reason:'仅支持 Clebsch 和 Cayley 三次曲面及其射影像的直线提取'};
       const image=modelImage(kernel,map,'point');

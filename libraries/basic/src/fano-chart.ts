@@ -32,7 +32,18 @@ export function chartSystem(e:Equation,r:Ring,j:number,k:number,l:number,cell?:n
       const degree=powers[j]+h+g;
       let row=rows.get(degree);
       if(!row)rows.set(degree,row=new Map());
-      r.append(row,exponents,times(value,[first[h]*second[g],1n]));
+      // In a fixed binary coefficient the four exponents recover h,g,
+      // the original moving powers and the power of x_j. Hence distinct
+      // homogeneous monomials cannot collide. Charge each new term once,
+      // keeping the ordinary cancellation path for duplicate raw input.
+      const key=exponents.join(),term=times(value,[first[h]*second[g],1n]);
+      if(row.has(key))r.append(row,exponents,term);
+      else if(term[0]){
+        r.spend(1);
+        if(row.size>=1200||term[0]>=bound||term[0]<=-(bound>>1n)||term[1]>=bound)
+          throw new Error('直线坐标限制超出预算');
+        row.set(key,{powers:exponents,value:term});
+      }
     }
   }
   return [...rows.values()].filter(p=>p.size);

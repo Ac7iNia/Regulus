@@ -21,7 +21,7 @@ export function polygonInputs(d:ConstructionDefinition){
 // Literal and element definitions have no palette entry. The parity test checks
 // these and every overload against the complete Worker registry.
 const fixed:Record<string,ObjectKind>={
-  System:'pointSet',DeepSystem:'pointSet',ExtendedSystem:'pointSet',LineSection:'pointSet',CurveSection:'pointSet',CubicSection:'pointSet',
+  QuadricSystem:'quadricSystem',System:'pointSet',DeepSystem:'pointSet',ExtendedSystem:'pointSet',LineSection:'pointSet',CurveSection:'pointSet',CubicSection:'pointSet',
   SurfaceSection:'curve',ImplicitPair:'curve',ComplexSection:'curve',HomogeneousCurve:'curve',HomogeneousSurface:'surface',
   BaryCurve:'curve',BarySurface:'surface',BaryImplicitCurve:'curve',BaryImplicitSurface:'surface',
   MatrixSolution:'matrix',Conic:'curve',Vector:'vector',Line:'line',Segment:'segment',Plane:'plane',

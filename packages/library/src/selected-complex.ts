@@ -1,10 +1,11 @@
 import {mathLimits,type ExactComplexInput} from '@projective3d/contracts';
 import {CoefficientField} from './equations.ts';
-import {coefficient,fraction,numeric,parseBudgetedTerms,plus,type Rational as Q} from './polynomial.ts';
+import {coefficient,fraction,numeric,parseBudgetedTerms,plus,times,type Rational as Q} from './polynomial.ts';
 import type {Ring} from './ideal.ts';
 import {evaluateRows,type Pair,type Row} from './quadratic-values.ts';
 import {certificateParts,compare,divide,encode,negate,one,scale,trim,zero,type Poly} from './roots.ts';
 import {positiveRoot,rational} from './selected-field.ts';
+import {polynomialSquareCandidate} from './selected-restriction.ts';
 import {reduceCoordinates} from './selected-quotient.ts';
 
 const atom=/\balg\([^()]*\)/g;
@@ -13,9 +14,10 @@ const bound=1n<<8192n;
 // Q = Q[T]/(T). This rank-one base uses exactly the same block strides
 // as a selected higher-degree root, including on the WASM wire.
 const rationalBase=['0,1','-1','1'] as const;
+class TowerHeight extends Error{}
 function checked(p:Poly){
   if(p.length>limit||p.some(([a,b])=>a>=bound||a<= -bound||b>=bound||b<=0n))
-    throw new Error('代数扩张系数超出位长预算');
+    throw new TowerHeight('代数扩张系数超出位长预算');
   return p;
 }
 function literal(s:string){
@@ -133,6 +135,78 @@ class Tower {
     const inv=this.inverse(norm,level-1);
     return combine(this.mul(u,inv,level-1),this.mul(v.map(negate),inv,level-1),width);
   }
+  // A reduced radicand may be a literal square, or the residue of
+  // p(T)^2=f(T)+d(T). Only the latter search needs the small-field
+  // bound used by Generator::represented_sqrt. Verify every residue
+  // coefficient before choosing the positive real embedding.
+  private baseRoot(d:Poly){
+    const n=this.base.dimension;
+    if(d.length>n)return;
+    const trySquare=(q:Poly)=>{
+      if(q.length<3||!(q.length%2)||q.at(-1)![0]<=0n||q[0][0]<0n||!positiveRoot(q[0]))return;
+      const m=(q.length-1)/2;
+      this.charge(m*(m+1)/2);
+      const p=polynomialSquareCandidate(q);
+      if(!p)return;
+      const square=this.mul(p,p,0);
+      if(square.length!==d.length||square.some((c,i)=>compare(c,d[i])))return;
+      const sign=this.base.sign(p);
+      if(sign)return sign<0n?p.map(negate):p;
+    };
+    try{
+      return trySquare(d)??(n<=12&&n%2===0?trySquare(checked(add(this.base.f,d))):undefined);
+    }catch(error){
+      // A tall candidate must leave existing tower products available.
+      if(!(error instanceof TowerHeight))throw error;
+    }
+  }
+  // For a+b√D = (u+v√D)² and rational v != 0, one coordinate of
+  // D*s²-a*s+b²/4=0 gives candidates for s=v². Check the entire square.
+  private shiftedRoot(x:Poly){
+    let level=this.roots.length-1;
+    while(level>=0&&x.length<=(this.base.dimension<<level))level--;
+    if(level<0)return;
+    const width=this.base.dimension<<level,d=this.roots[level];
+    const [a,b]=this.split(x,width),i=d.findIndex(([n])=>!!n);
+    const c=a[i]??zero,t=this.mul(b,b,level)[i]??zero;
+    const [delta]=checked([plus(times(c,c),negate(times(d[i],t)))]);
+    const r=delta[0]>=0n?positiveRoot(delta):undefined;
+    if(!r)return;
+    for(const offset of [r,negate(r)]){
+      const [s]=checked([divide(plus(c,offset),plus(d[i],d[i]))]);
+      const v=s[0]>0n?positiveRoot(s):undefined;
+      if(!v)continue;
+      const root=combine(checked(scale(b,divide(one,plus(v,v)))),[v],width);
+      if(!this.sign(difference(this.mul(root,root),x)))
+        return this.sign(root)<0n?root.map(negate):root;
+    }
+  }
+  // For disjoint masks, sqrt(N*D) is a single positive basis vector.
+  // Test d*D = q²*N before inverting D. This also covers a basis in
+  // which sqrt(A*B) came first and sqrt(B) must be read as a quotient.
+  private productRoot(d:Poly){
+    if(!this.roots.length||d.length>this.dimension/2)return;
+    const products:Poly[]=[[one]];
+    for(const root of this.roots){
+      const width=products.length;
+      for(let i=0;i<width;i++)products.push(this.mul(products[i],root));
+    }
+    for(const [den,divisor] of products.entries()){
+      const target=this.mul(d,divisor);
+      for(const [num,p] of products.entries()){
+        const mask=den|num;
+        if((den&num)||(!den&&!(mask&(mask-1)))||target.length!==p.length)continue;
+        this.charge(p.length);
+        const ratio=divide(target.at(-1)!,p.at(-1)!);
+        if(ratio[0]<=0n||ratio[0]>=bound||ratio[1]>=bound)continue;
+        const q=positiveRoot(ratio);
+        if(!q||scale(p,ratio).some((v,i)=>compare(v,target[i])))continue;
+        let root=combine([],[q],mask*this.base.dimension);
+        if(den)root=this.mul(root,this.inverse(divisor));
+        if(!this.sign(difference(this.mul(root,root),d)))return root;
+      }
+    }
+  }
   private positive(d:Poly,strict=false):Poly{
     // Only strictly positive representatives are installed in roots.
     const known=this.roots.findIndex(r=>r.length===d.length&&r.every(([x,y],i)=>x===d[i][0]&&y===d[i][1]));
@@ -152,6 +226,16 @@ class Tower {
       if(q&&!this.sign(difference(d,checked(scale(root,ratio)))))return combine([],[q],width);
       if(!this.sign(difference(d,root)))return combine([],[one],width);
       width*=2;
+    }
+    const base=this.baseRoot(d);
+    if(base)return base;
+    try{
+      const root=this.shiftedRoot(d)??this.productRoot(d);
+      if(root)return root;
+    }catch(error){
+      // Optional products may exceed the height of each admissible layer.
+      // Never reset the operation budget or accept an unchecked candidate.
+      if(!(error instanceof TowerHeight))throw error;
     }
     if(this.sealed)throw new Error('不能向已选定的数域添加新的扩张');
     if(width*2>limit)throw new Error('混合域扩张超出次数预算');

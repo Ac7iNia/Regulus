@@ -33,7 +33,7 @@ export function automaticName(kind:ObjectKind, definitions:readonly Construction
   if(frameId&&kind==='point')for(const name of 'ABCDV')used.add(name);
   const candidates=kind==='point'?'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''):[];
   const available=candidates.find(name=>!used.has(name));if(available)return available;
-  const prefix={metric:'g',tensor:'T',movingFrame:'F',kleinQuadric:'K',lieSphere:'S',sphereFamily:'F',lineFamily:'F',projectiveMap:'H',isoconjugation:'J',list:'L',matrix:'M',vector:'v',point:'P',line:'l',segment:'s',plane:'p',sphere:'S',quadric:'Q',circle:'c',curve:'curve',surface:'surface',triangle:'T',polygon:'P',tetrahedron:'T',pentahedron:'P',pointSet:'R',scalar:'m'}[kind];
+  const prefix={metric:'g',tensor:'T',movingFrame:'F',kleinQuadric:'K',lieSphere:'S',quadricSystem:'N',sphereFamily:'F',lineFamily:'F',projectiveMap:'H',isoconjugation:'J',list:'L',matrix:'M',vector:'v',point:'P',line:'l',segment:'s',plane:'p',sphere:'S',quadric:'Q',circle:'c',curve:'curve',surface:'surface',triangle:'T',polygon:'P',tetrahedron:'T',pentahedron:'P',pointSet:'R',scalar:'m'}[kind];
   let n=1;while(used.has(prefix+n))n++;return prefix+n;
 }
 export function buildDefinition(toolId:string, inputs:readonly ConstructionDefinition[], scalars:readonly string[], existing:readonly ConstructionDefinition[], name?:string, extensions:readonly ToolDescriptor[]=modules, frameId?:string,naming:CorrespondenceNaming='letters'):ConstructionDefinition[]{

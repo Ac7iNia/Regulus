@@ -1,5 +1,8 @@
 import type {Equation,SampledMap} from '@projective3d/contracts';
 import {adaptiveRing} from './ellipsoid-preview.ts';
+import {isAlgebraicEquation} from './equations.ts';
+import {checkOrderedFrame} from './frame-conditioned.ts';
+import {liftTerms} from './homogenize.ts';
 import {cornerContacts,localPowerForm,powerWindow,type PowerForm} from './local-power-form.ts';
 import {powerShell,type Projection} from './power-preview.ts';
 
@@ -30,6 +33,31 @@ function divisor(form:PowerForm,x:number,y:number,z:number){
   return length/t;
 }
 
+// This is just the unit-domain parameterization. No coefficient, window,
+// frame, world vertex, winding correction or proof survives a level change.
+// Return private arrays since clipping can append vertices and indices.
+const templates=new Map<string,{vertices:number[];indices:number[]}>();
+let entries=0;
+const capacity=768*1024;
+export function normalizedShell(n:number,d:number,orientation:number){
+  const key=[n,d,orientation>0].join();
+  let shape=templates.get(key);
+  if(!shape){
+    const {vertices,indices}=powerShell(n,[d,d,d],[0,0,0],[1,1,1],orientation,false);
+    const size=vertices.length+indices.length;
+    if(size>capacity/2)return {vertices,indices};
+    while(templates.size&&(entries+size>capacity||templates.size>=8)){
+      const [first,old]=templates.entries().next().value!;
+      templates.delete(first);
+      entries-=old.vertices.length+old.indices.length;
+    }
+    shape={vertices,indices};
+    templates.set(key,shape);
+    entries+=size;
+  }
+  return {vertices:shape.vertices.slice(),indices:shape.indices.slice()};
+}
+
 function generate(form:PowerForm,n:number){
   const {vectors,center,sign,orientation,degree:d,curve}=form;
   const world=(j:number,x:number,y:number,z:number)=>center[j]+dot(vectors[j],x,y,z);
@@ -43,11 +71,13 @@ function generate(form:PowerForm,n:number){
     });
     return {vertices,...ring};
   }
-  const {vertices,indices}=powerShell(n,[d,d,d],[0,0,0],[1,1,1],orientation*sign,false);
+  const {vertices,indices}=normalizedShell(n,d,orientation*sign);
   for(let i=0;i<vertices.length;i+=3){
     const x=vertices[i],y=vertices[i+1],z=vertices[i+2];
     const length=form.tilt?divisor(form,x,y,z):1;
-    for(const j of xyz)vertices[i+j]=world(j,x/length,y/length,z/length);
+    vertices[i]=world(0,x/length,y/length,z/length);
+    vertices[i+1]=world(1,x/length,y/length,z/length);
+    vertices[i+2]=world(2,x/length,y/length,z/length);
   }
   return {vertices,indices};
 }
@@ -246,27 +276,48 @@ function arcs(indices:number[]){
 // Check world-space vertices against the recovered input, including new
 // cut points. Transform the gradient by the transpose of world -> local.
 function validate({matrix:M,center,degree:d,curve,sign,tilt}:PowerForm,v:number[],indices:number[]){
-  const normals:number[]=[];
+  // Reuse the packed double layout and final size of the vertex array.
+  // Each slot is overwritten below, including negative zero.
+  const normals=curve?[]:v.slice();
+  const [A,B,C]=M;
+  // A symmetric shell repeats many local magnitudes after the world-space
+  // round trip. Use at most 32 KiB for this validation. Fraction bits select
+  // a slot, but only an identical magnitude can reuse its power.
+  const powers=!curve&&!tilt&&v.length>=4096?new Float64Array(4096):undefined;
+  function power(x:number){
+    if(!powers)return x**(d-1);
+    const a=Math.abs(x),i=2*((a*2**40)&2047);
+    if(powers[i]!==a){
+      powers[i]=a;
+      powers[i+1]=a**(d-1);
+    }
+    // PowerForm has even degree, hence the odd power retains signed zero.
+    return Math.sign(x)*powers[i+1];
+  }
   for(let i=0;i<v.length;i+=3){
     const x=v[i]-center[0],y=v[i+1]-center[1],z=v[i+2]-center[2];
-    const a=dot(M[0],x,y,z),b=dot(M[1],x,y,z),c=dot(M[2],x,y,z);
-    let u=a**(d-1),t=b**(d-1),w=curve?0:c**(d-1);
+    const a=dot(A,x,y,z),b=dot(B,x,y,z),c=dot(C,x,y,z);
+    let u=power(a),t=power(b),w=curve?0:power(c);
     if(!(Math.abs(a*u+b*t+c*w+(tilt?dot(tilt,a,b,c):0)-1)<1e-10)||curve&&!(Math.abs(c)<1e-11))
       throw new Error('幂曲面或截线回代误差过大');
     if(curve)continue;
     if(tilt){u+=tilt[0]/d;t+=tilt[1]/d;w+=tilt[2]/d;}
-    for(let j=0;j<3;j++)normals.push(sign*(M[0][j]*u+M[1][j]*t+M[2][j]*w));
-    const length=Math.hypot(normals[i],normals[i+1],normals[i+2]);
+    const nx=sign*(A[0]*u+B[0]*t+C[0]*w);
+    const ny=sign*(A[1]*u+B[1]*t+C[1]*w);
+    const nz=sign*(A[2]*u+B[2]*t+C[2]*w);
+    const length=Math.hypot(nx,ny,nz);
     if(!(length>0&&Number.isFinite(length)))throw new Error('法向超出显示精度');
-    for(let j=i;j<i+3;j++)normals[j]/=length;
+    normals[i]=nx/length;normals[i+1]=ny/length;normals[i+2]=nz/length;
   }
   // Reprojection at the cut can change the winding of very thin triangles.
   if(!curve)for(let i=0;i<indices.length;i+=3){
     const a=3*indices[i],b=3*indices[i+1],c=3*indices[i+2];
     const x=v[b]-v[a],y=v[b+1]-v[a+1],z=v[b+2]-v[a+2];
     const u=v[c]-v[a],t=v[c+1]-v[a+1],w=v[c+2]-v[a+2];
-    const g=(j:number)=>normals[a+j]+normals[b+j]+normals[c+j];
-    if((y*w-z*t)*g(0)+(z*u-x*w)*g(1)+(x*t-y*u)*g(2)<0)
+    const nx=normals[a]+normals[b]+normals[c];
+    const ny=normals[a+1]+normals[b+1]+normals[c+1];
+    const nz=normals[a+2]+normals[b+2]+normals[c+2];
+    if((y*w-z*t)*nx+(z*u-x*w)*ny+(x*t-y*u)*nz<0)
       [indices[i+1],indices[i+2]]=[indices[i+2],indices[i+1]];
   }
   return normals;
@@ -275,9 +326,48 @@ function validate({matrix:M,center,degree:d,curve,sign,tilt}:PowerForm,v:number[
 export function localPowerPreview(e:Equation,radius:number,n:number,plane?:Projection,rounded=false):SampledMap|undefined{
   const chart=localPowerForm(e,plane);
   if(!chart)return;
+  return sampleChart(chart,radius,n,rounded);
+}
+
+// Before expanding a sheared weight row into a world multinomial, try the
+// checked affine lift. Only a whole, well-conditioned shell is eligible.
+// All other inputs retain the regular exact conversion and clipping path.
+export function liftedPowerPreview(e:Equation,radius:number,n:number):SampledMap|undefined{
+  if(!e.frame||e.degree<=12||e.degree>1024||e.degree%2||!Number.isSafeInteger(n)||n<2||n>160||
+    !(radius>0&&Number.isFinite(radius)))return;
+  const terms=liftTerms(e);
+  if(!terms||terms.length>2*e.degree||terms.some(({powers:p})=>{
+    const d=p[0]+p[1]+p[2];
+    return p[3]||d&&d!==e.degree;
+  }))return;
+  checkOrderedFrame(e);
+  if(isAlgebraicEquation(e))return;
+  try{
+    const chart=localPowerForm(e);
+    if(!chart||chart.tilt||!chart.exact.level[0])return;
+    const {exact,matrix,vectors,center}=chart;
+    if(!matrix.some(row=>row.filter(Boolean).length>1))return;
+    // This bound only declines the shortcut. powerWindow and validate
+    // still check the exact chart and every emitted world-space vertex.
+    const span=vectors.map(([x,y,z],i)=>Math.abs(center[i])+Math.abs(x)+Math.abs(y)+Math.abs(z));
+    for(const i of xyz){
+      if(!center[i]&&exact.inverse[i][3][0])return;
+      let scale=0;
+      for(const j of xyz){
+        if(!matrix[i][j]&&exact.rows[i][j][0]||!vectors[i][j]&&exact.inverse[i][j][0])return;
+        scale+=Math.abs(matrix[i][j])*span[j];
+      }
+      if(!(16*Number.EPSILON*e.degree*scale<1e-10))return;
+    }
+    return sampleChart(chart,radius,2*Math.round(n*3/4),false,true);
+  }catch{return;}
+}
+
+function sampleChart(chart:PowerForm,radius:number,n:number,rounded:boolean,whole=false):SampledMap|undefined{
   const {vectors,degree:d,curve}=chart;
   const bounds=vectors.map(([x,y,z])=>norm(x,y,curve?0:z,d/(d-1)));
   const {fits,contact}=powerWindow(chart,radius,bounds,rounded);
+  if(whole&&!fits)return;
   if(contact)return {vertices:[],normals:[],indices:[],isolated:[contact],coverage:{status:'verified',unresolved:0}};
   const isolated=!fits&&cornerContacts(chart,radius,rounded);
   if(isolated)return {vertices:[],normals:[],indices:[],isolated,coverage:{status:'verified',unresolved:0}};

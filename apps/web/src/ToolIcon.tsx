@@ -53,7 +53,7 @@ function resolveArt(kind:string,id:string):readonly IconNode[]{
       if(id==='RadicalPlane'||id==='RadicalAxis'||id==='RadicalCenter')return toolIconArt.Radical;
       return toolIconArt[id]??toolIconArt.SphereRadius;
     case 'sphereGeometry':return toolIconArt[id]??toolIconArt.ContactSphere;
-    case 'quadric':return toolIconArt.AutoQuadric;
+    case 'quadric':return toolIconArt[id]??toolIconArt.AutoQuadric;
     case 'cubic':return toolIconArt[id]??toolIconArt.CubicSurface;
     case 'quartic':return toolIconArt[id]??toolIconArt.WeddleQuartic;
     case 'triangle':return toolIconArt[id]??toolIconArt.Triangle;
@@ -67,6 +67,8 @@ function resolveArt(kind:string,id:string):readonly IconNode[]{
     case 'lineGeometry':return toolIconArt[lineFamilyEntry.get(id)?.icon??id]??toolIconArt.LineCongruence;
     case 'projective':return toolIconArt[id]??toolIconArt.InfinityPlane;
     case 'polarity':return toolIconArt[id]??toolIconArt.Polarity;
+    case 'spaceCurve':return toolIconArt[id.replace(/^Curve/,'')]??toolIconArt.Asymptote;
+    case 'ellipticQuartic':return toolIconArt[id]??toolIconArt.EllipticQuartic;
     case 'twistedCubic':return toolIconArt[id]??toolIconArt.TwistedCubic;
     case 'differential':return toolIconArt[id]??toolIconArt.MovingFrame;
     default:return toolIconArt[id]??toolIconArt.Point;

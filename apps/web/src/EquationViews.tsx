@@ -1,16 +1,17 @@
-import {useState,type ReactNode} from 'react';
+import {useContext,useState,type ReactNode} from 'react';
 import type {Appearance,ConstructionDefinition,ConstructionResult,Equation,ExactComplexInput,GeometryValue} from '@projective3d/contracts';
-import {directions} from '@projective3d/basic/twisted-cubic';
 import {numericQuadricMatrix,numericQuadricType,quadricType} from './quadricTypes';
 import {acceptsValue} from '@projective3d/library';
 import {coefficient,divide,encode} from '@projective3d/library';
-import {Formula,RootDefinition} from './Formula';
+import {Formula,MathText,RootDefinition} from './Formula';
 import {rootScope} from './isolatedRoot';
 import {exactNumber} from './MatrixEditor';
 import {pluckerLabels} from './lineCoordinates';
 import {formula} from './SectionDetails';
 import {compactWeightTerms} from './weightTransfer.ts';
 import {CoordGrid,MathBlock,ModeSwitch,PropRow} from './PropertyPrimitives';
+import {InfinityFocus} from './InfinityFocus';
+import {Icon} from './Icon';
 
 type Valid=Extract<ConstructionResult,{status:'valid'}>;
 const planeVars=['x','y','z','w'] as const;
@@ -316,42 +317,66 @@ export function EquationRepresentation({d,result,view,disabled,onChange,frameCoo
   </>;
 }
 
+export function LinearDirectionFocus({objectId,result}:{objectId:string;result:Valid}){
+  const focus=useContext(InfinityFocus);
+  const v=result.value;
+  if(!focus||!result.display||v.approximate||v.precision&&v.precision.tier!=='exact')return null;
+  const title=v.kind==='plane'?'定位平面的无穷远线':v.kind==='line'?'定位直线的无穷远点':undefined;
+  return title?<button type="button" className="inline-extract" style={{marginLeft:6,verticalAlign:'middle'}}
+    title={title} aria-label={title} onClick={()=>focus(objectId)}><Icon name="focus" size={14}/></button>:null;
+}
+
+export function InfinityDirections({objectId,directions,status,label='无穷远方向'}:{
+  objectId?:string;
+  directions?:readonly {real:boolean;multiplicity:number;index?:number}[];
+  status?:string;
+  label?:string;
+}){
+  const focus=useContext(InfinityFocus);
+  if(!directions?.length&&!status)return null;
+  return <div className="cubic-directions" role="group" aria-label={label}>
+    <span className="cubic-directions-label">{label}</span>
+    {directions?.length?<div className="direction-pills">
+      {directions.map((branch,i)=>{
+        const kind=branch.real?'实':'虚';
+        const ord=branch.index??i+1;
+        const title='方向 '+ord+': '+(branch.real?'实无穷远点':'非实无穷远点')+(branch.multiplicity>1?', '+branch.multiplicity+' 重':'');
+        const className='direction-pill '+(branch.real?'real':'nonreal')+(branch.multiplicity>1?' multiple':'');
+        const content=<>
+          <span>{kind}</span>
+          {branch.multiplicity>1&&<span className="direction-mult">{'×'+branch.multiplicity}</span>}
+        </>;
+        // A display ordinal alone is not a certified InfinityPoint slot.
+        const index=branch.index;
+        if(focus&&objectId&&branch.real&&index!==undefined&&Number.isSafeInteger(index)&&index>0){
+          const action='在无穷远平面定位'+title;
+          return <button type="button" key={i} className={className} title={action} aria-label={action}
+            onClick={()=>focus(objectId,index)}>{content}</button>;
+        }
+        return <span key={i} className={className} title={title} aria-label={title}>{content}</span>;
+      })}
+    </div>:<span className="direction-status"><MathText>{status!}</MathText></span>}
+  </div>;
+}
+
 export function ParametricRepresentation({value,rows}:{
   value:GeometryValue;rows?:readonly {name:string;coefficients:readonly ExactComplexInput[];terms:readonly string[]}[];
 }){
-  const hasParam=!!rows?.length;
-  const dirs=value.cubic?.affineType?directions(value.cubic):undefined;
-  if(!hasParam&&!dirs?.length)return null;
+  if(!rows?.length)return null;
   return <>
-    {dirs&&dirs.length>0&&<div className="cubic-directions" role="group" aria-label="无穷远方向">
-      <span className="cubic-directions-label">无穷远方向</span>
-      <div className="direction-pills">
-        {dirs.map((branch,i)=>{
-          const kind=branch.real?'实':'虚';
-          const title='方向 '+(i+1)+': '+(branch.real?'实无穷远点':'非实无穷远点')+(branch.multiplicity>1?', '+branch.multiplicity+' 重':'');
-          return <span key={i} className={'direction-pill '+(branch.real?'real':'nonreal')+(branch.multiplicity>1?' multiple':'')}
-            title={title} aria-label={title}>
-            <span>{kind}</span>
-            {branch.multiplicity>1&&<span className="direction-mult">{'×'+branch.multiplicity}</span>}
-          </span>;
-        })}
-      </div>
-    </div>}
-    {hasParam&&rows&&<>
-      {value.isogonalCurve&&<MathBlock compact label="原像重心坐标">
-        <Formula>{'(s : t) = ('+value.isogonalCurve.chart.map(i=>'\\lambda_'+i).join(' : ')+')'}</Formula>
-      </MathBlock>}
-      <MathBlock compact label="世界齐次参数式">
-        {rows.map(({name,coefficients,terms})=><Formula key={name}>{name+' = '+(coefficients.flatMap((z,k)=>{
-          const c=exactNumber(z);
-          if(c==='0')return [];
-          const factor=c==='1'?'':c==='-1'?'-':!/^-?\d+$/.test(c)?'('+c+')':c;
-          return [factor+terms[k].replaceAll('*',' ')];
-        }).join('+').replaceAll('+-','-')||'0')}</Formula>)}
-      </MathBlock>
-      {value.isogonalCurve?.excluded.map(({parameter,multiplicity},i)=><div className="prop-note" key={i}>
-        原像基点 <Formula>{'(s : t) = ('+parameter.map(exactNumber).join(' : ')+')'}</Formula>, 约去 <Formula>{String(multiplicity)}</Formula> 次因子
-      </div>)}
-    </>}
+    {value.isogonalCurve&&<MathBlock compact label="原像重心坐标">
+      <Formula>{'(s : t) = ('+value.isogonalCurve.chart.map(i=>'\\lambda_'+i).join(' : ')+')'}</Formula>
+    </MathBlock>}
+    <MathBlock compact label="世界齐次参数式">
+      {rows.map(({name,coefficients,terms})=><Formula key={name}>{name+' = '+(coefficients.flatMap((z,k)=>{
+        const c=exactNumber(z);
+        if(c==='0')return [];
+        const factor=c==='1'?'':c==='-1'?'-':!/^-?\d+$/.test(c)?'('+c+')':c;
+        return [factor+terms[k].replaceAll('*',' ')];
+      }).join('+').replaceAll('+-','-')||'0')}</Formula>)}
+    </MathBlock>
+    {value.isogonalCurve?.excluded.map(({parameter,multiplicity},i)=><div className="prop-note" key={i}>
+      原像基点 <Formula>{'(s : t) = ('+parameter.map(exactNumber).join(' : ')+')'}</Formula>, 约去 <Formula>{String(multiplicity)}</Formula> 次因子
+    </div>)}
   </>;
 }

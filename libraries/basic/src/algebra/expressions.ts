@@ -6,7 +6,7 @@ import {selectedArithmetic,selectedLiteral} from './worksheetKernel.ts';
 import {classicalArithmetic,classicalEqual} from './classicalArithmetic.ts';
 import {binary,largeBinary,encodeScalar,imaginaryUnit,one,parseComponent,scalar,scalarValue,zero} from './scalar.ts';
 import {sparseLiteral} from './sparseMatrix.ts';
-import {checkShape,matrix,matrixAxis,matrixOperation} from './matrices.ts';
+import {checkShape,denseCommands,matrix,matrixAxis,matrixOperation} from './matrices.ts';
 
 type Resolve=(name:string)=>Value|undefined;
 type Call=(id:string,args:string[],resolve:Resolve)=>Value|undefined;
@@ -150,21 +150,34 @@ export function matrixRows(args:string[],explicit=false,large=false):string[][]{
   });
 }
 
-const matrixOps=new Set(['Rank','Transpose','Inverse','Kernel','Ker','ker','Image','Im','im','Add','Multiply','Solve']);
-const inlineMatrix=(s:string)=>/^(?:Field|Large|Sparse)?Matrix\s*\(/.test(s);
-function matrixLookup(resolve:Resolve,evalCell:(arg:string)=>Value,args:string[]):Resolve{
-  if(!args.some(inlineMatrix))return resolve;
+const matrixOps=new Set([...denseCommands,'Rank','Transpose','Inverse','Kernel','Ker','ker','Image','Im','im','Add','Multiply','Solve']);
+const pairedMatrixOps=new Set(['Add','Multiply','Solve','Subtract']);
+export const inlineMatrix=(s:string)=>/^(?:\(\s*)*(?:(?:Field|Large|Sparse)?Matrix|Inverse|Transpose|Add|Multiply|Solve|Subtract|Conjugate|DualTransform|Rref|Inertia)\s*\(/.test(s);
+export const isMatrix=(v?:Value)=>v?.kind==='matrix'||v?.kind==='fieldMatrix'||(v?.owner as Value|undefined)?.family==='matrix';
+function matrixLookup(id:string,resolve:Resolve,evalCell:(arg:string)=>Value,args:string[]):Resolve{
+  if(args.length!==(pairedMatrixOps.has(id)?2:1)||!args.some(inlineMatrix))return resolve;
   const cache=new Map<string,Value>();
-  return raw=>{
-    if(!inlineMatrix(raw)||!args.includes(raw))return resolve(raw);
-    if(!cache.has(raw))cache.set(raw,evalCell(raw));
-    return cache.get(raw);
-  };
+  // Evaluate commands before dispatch so the outer operation owns the result.
+  // Solve may return a solution family. Other overloads may produce non-matrices.
+  for(const raw of args)if(inlineMatrix(raw)&&!cache.has(raw)){
+    const v=evalCell(raw);
+    if(!isMatrix(v))throw new Error('需要矩阵结果');
+    cache.set(raw,v);
+  }
+  return raw=>cache.get(raw)??resolve(raw);
 }
 
 const priority=new Map([['+',1],['-',1],['*',2],['/',2],['^',4]]);
 function evaluator(domain:Domain,resolve:Resolve,call:Call){
   let ring:Ring|undefined;
+  // A named geometry import can populate an entire matrix. Only share it
+  // across the current expression, never across worksheet edits.
+  let matrices:Map<string,Value|undefined>|undefined;
+  const matrixName:Resolve=key=>{
+    matrices??=new Map();
+    if(!matrices.has(key))matrices.set(key,resolve(key));
+    return matrices.get(key);
+  };
   function operate(op:string,a:Value,b:Value,large:boolean){
     if(a.kind==='ringPolynomial'||b.kind==='ringPolynomial')return classicalArithmetic(op,a,b);
     if(a.kind==='polynomial'||b.kind==='polynomial')return equationArithmetic(ring??=new Ring([...'xyzw']),op,a,b);
@@ -227,7 +240,7 @@ function evaluator(domain:Domain,resolve:Resolve,call:Call){
           else if(token==='SparseMatrix')value=sparseLiteral(args,raw=>argumentsOf(raw,0),s=>scalar(evaluate(s,depth+1,true)));
           else if(token==='Det'||token==='Determinant'){
             if(args.length!==1)throw new Error('行列式需要一个矩阵');
-            const lookup=matrixLookup(resolve,nested,args);
+            const lookup=matrixLookup(token,matrixName,nested,args);
             const result=call(token,args,lookup);
             if(result)value=result;
             else{
@@ -237,7 +250,7 @@ function evaluator(domain:Domain,resolve:Resolve,call:Call){
               value=matrixOperation('Det',input);
             }
           }else{
-            const result=call(token,args,matrixOps.has(token)?matrixLookup(resolve,nested,args):resolve);
+            const result=call(token,args,matrixOps.has(token)?matrixLookup(token,matrixName,nested,args):resolve);
             if(!result)throw new SyntaxError('未识别的构造 '+token);
             value=result;
           }

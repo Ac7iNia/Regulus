@@ -1,7 +1,7 @@
 import type { ExactComplexInput, HomogeneousInput, KernelRequest, KernelResponse } from './kernel';
 import type { DisplayVector3 } from './index';
 
-export type ObjectKind = 'metric' | 'tensor' | 'movingFrame' | 'list' | 'matrix' | 'projectiveMap' | 'isoconjugation' | 'vector' | 'point' | 'line' | 'segment' | 'plane' | 'sphere' | 'quadric' | 'circle' | 'curve' | 'surface' | 'triangle' | 'polygon' | 'tetrahedron' | 'pentahedron' | 'pointSet' | 'scalar' | 'lineFamily' | 'kleinQuadric' | 'lieSphere' | 'sphereFamily';
+export type ObjectKind = 'metric' | 'tensor' | 'movingFrame' | 'list' | 'matrix' | 'projectiveMap' | 'isoconjugation' | 'vector' | 'point' | 'line' | 'segment' | 'plane' | 'sphere' | 'quadric' | 'circle' | 'curve' | 'surface' | 'triangle' | 'polygon' | 'tetrahedron' | 'pentahedron' | 'pointSet' | 'scalar' | 'lineFamily' | 'kleinQuadric' | 'lieSphere' | 'sphereFamily' | 'quadricSystem';
 
 export interface SphereSettings {
   readonly mode?:'point'|'contact'|'radius';
@@ -456,6 +456,10 @@ export interface GeometryValue {
     readonly pluckerMap:readonly (readonly string[])[];
     readonly realIntervals:readonly (readonly [string,string])[];
     readonly nonReal:number;
+    /** Disjoint certified open disks. Each integer tuple x,y,r,d encodes
+     * center (x+iy)/d and radius r/d, with the negative half-plane first
+     * in each conjugate pair. The maps still define the exact coordinates. */
+    readonly nonRealDisks?:readonly (readonly [string,string,string,string])[];
   };
   readonly regionDomain?:readonly SurfaceRegion[];
   readonly regionEmpty?:true;
@@ -514,6 +518,8 @@ export interface GeometryValue {
   readonly birational?:import('./cremona').ComposedCremonaData;
   /** (x,y,z,w,q,r), with x²+y²+z²-wq-r²=0. Infinity is a single point. */
   readonly lieSphere?:readonly number[];
+  /** Ordered independent world forms, in QuadricForm coefficient order. */
+  readonly quadricSystem?:{readonly basis:readonly (readonly ExactComplexInput[])[];readonly projectiveDimension:number};
   readonly sphereFamily?:SphereFamilyData;
   /** A conjugate correlation sends a point X to the plane matrix * bar(X). */
   readonly conjugateCorrelation?:true;
@@ -593,6 +599,14 @@ export interface GeometryValue {
      * orbits. The contact orders and Milnor number here are for the projection. */
     ramifiedTrace?:{polynomial:readonly string[];real:number;axis:readonly number[];
       jets:readonly (readonly (readonly string[])[])[];ramification:number;
+      /** Unordered sheet pairs first differing at t^power. The roots of
+       * polynomial label prefix orbits. Evaluate parameter at the full sheet
+       * root to identify its orbit, including conjugate nonreal branches. */
+      levels?:readonly {power:number;sheetPairs:number;polynomial:readonly string[];parameter:readonly string[]}[];
+      /** For a selected algebraic center the polynomial ranges over all
+       * conjugate sheets. Select parameter(T) in interval and, if present,
+       * imaginary(T)=i. Counts and contacts refer to this embedding only. */
+      embedding?:{polynomial:readonly string[];interval:readonly string[];parameter:readonly string[];imaginary?:readonly string[]};
       projectedContacts:readonly {order:number;pairs:number}[];projectedMilnor:number};
   };
   readonly quartic?:{frame:readonly HomogeneousInput[];fixedPoint:HomogeneousInput;constraint:readonly ExactComplexInput[];
@@ -747,6 +761,10 @@ export interface GeometryValue {
   /** Multiplicity after imposing the equations of an infinity stratum, not a local intersection number. */
   readonly multiplicityScope?:'infinity-slice';
   readonly ellipticQuartic?:true;
+  /** A complex pencil need not admit real implicit equations. */
+  readonly discriminantNet?:readonly (readonly ExactComplexInput[])[];
+  readonly reducedQuarticLocus?:true;
+  readonly quarticBasis?:readonly (readonly ExactComplexInput[])[];
   readonly curveImage?:{readonly degree:number;readonly planar:boolean};
   readonly parameterMap?:{readonly homogeneous?:'world'|'tetrahedron';readonly frame?:readonly HomogeneousInput[];readonly field:'C';readonly variables:readonly string[];readonly polynomials:readonly (readonly ParameterTerm[])[];readonly realPlotRanges:readonly string[]};
 }
@@ -860,6 +878,29 @@ export type IdealSolution={
   radicalBasis?:string[];
   complexRoots?:{coordinates:ExactComplexInput[];multiplicity:number;localMultiplicity?:number}[];
   complex?:{factors:Section['factors'];map:string[][]};
+  /** Disjoint conjugate disks in the parameter plane of each square-free
+   * layer, not ordinary constructible points. Recheck the coordinate
+   * maps and the source equations before using an isolated root. */
+  nonRealIsolation?:{
+    coefficients:string[];multiplicity:number;map:string[][];disks:(readonly [string,string,string,string])[];
+    /** Select the conjugate by the exact sign of Re(map(T)), after
+     * checking map(T)^2 = square > 0 on this layer. */
+    selection?:{map:string[];square:string;sign:1|-1};
+    /** P(T) equals the selected real algebraic value in this interval.
+     * Reconstruct the coefficient representation before using the disks. */
+    embedding?:{map:string[];relation:string[];coordinate:string[];interval:readonly [string,string]};
+  }[];
+  /** Independent square-free factors of a finite tensor product.
+   * The axes are zero-based in the original chart. Rebuild the
+   * partition and verify the full source before extracting a tuple. */
+  nonRealProduct?:{
+    axes:number[];map:string[];
+    factors:{
+      coefficients:string[];multiplicity:number;
+      intervals:(readonly [string,string])[];
+      disks:(readonly [string,string,string,string])[];
+    }[][];
+  };
   /** Explicit field budget for later extraction, including lazy maps. */
   complexExtended?:true;
   status:'empty'|'finite'|'component'|'unresolved';

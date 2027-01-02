@@ -2,6 +2,7 @@ import type {Equation,EquationSplit,HomogeneousInput,PlaneSection} from '@projec
 import {linearFactors} from './linear-factors.ts';
 import {modularGcd} from './form-factors-gcd.ts';
 import {integerPullback,integerQuotient} from './form-factors-integer.ts';
+import {boundedFrame,checkOrderedFrame,conditionedWeights} from './frame-conditioned.ts';
 import {squareFreeOnLine} from './form-factors-residue.ts';
 import {quadricProducts} from './quadric-products.ts';
 import {doublePlane} from './quadric-pencil.ts';
@@ -164,7 +165,29 @@ function changingLift(e:Equation,matrix:Q[][],work:Budget){
 function world(e:Equation,work:Budget){
   if(hasAlgebraicFrame(e))return algebraicWorld(e);
   if(!e.frame)return isAlgebraicEquation(e)?e:equation(polynomial(e));
+  // A full binomial row can collapse under a shear long before it
+  // reaches the dense-layer threshold. Use the same exact substitution
+  // for mixed layers on either side of degree 64. Keep lazy lifts lazy.
+  const mixed=e.degree>8&&e.degree<=1024&&!liftTerms(e)&&e.terms.length<=2*e.degree&&
+    e.terms.some(t=>!t.powers.includes(e.degree))&&!isAlgebraicEquation(e);
+  if(mixed&&work.left>=8192&&work.maxTerms===undefined){
+    const packed=boundedFrame(e);
+    if(packed){spend(work,packed.cost);return packed.world;}
+  }
   const rows=inverseFrame(e.frame);
+  if(mixed){
+    const limit=Math.min(8192,work.left);
+    const local={left:limit,maxTerms:Math.min(8192,work.maxTerms??8192)};
+    try{
+      const chart=conditionedWeights(e,local,rows);
+      if(chart){
+        const expansion={left:local.left,maxTerms:work.maxTerms};
+        const result=integerPullback(chart.equation,chart.rows,expansion);
+        spend(work,limit-expansion.left);
+        return result;
+      }
+    }catch{/* Retain the ordinary bounded chart for other changes. */}
+  }
   if(e.degree>=6&&e.degree<=1024&&(termCount(e)>2*e.degree||e.degree>64&&liftTerms(e))){
     // The sum of the four normalized barycentric rows is world W. Try
     // that basis first when a dense lift would otherwise cancel in f64.
@@ -178,8 +201,12 @@ function world(e:Equation,work:Budget){
       }
     }catch{/* Keep the original bounded substitution as a fallback. */}
   }
-  if(e.degree>8&&e.degree<=64&&termCount(e)>=96&&!isAlgebraicEquation(e)){
-    const trial={left:work.left};
+  // Small dense lifts also benefit from integer shears. Adjacent
+  // barycentric rows can cancel before a large scale is raised to d.
+  // From degree six the weight-basis reduction above gets first choice.
+  const small=e.degree>=3&&e.degree<=5&&termCount(e)>=16;
+  if((small||e.degree>8&&e.degree<=64&&termCount(e)>=96)&&!isAlgebraicEquation(e)){
+    const trial={...work};
     try{
       const result=integerPullback(e,rows,trial);
       work.left=trial.left;
@@ -190,6 +217,7 @@ function world(e:Equation,work:Budget){
 }
 const expanded=worldConversions();
 export function worldEquation(e:Equation){
+  checkOrderedFrame(e);
   return e.frame?expanded(e,liftTerms(e),()=>world(e,budget())):e;
 }
 export function pullback(e:Equation,matrix:Q[][],work:Budget=budget()){
@@ -425,6 +453,9 @@ export function splitSystem(equations:readonly Equation[]){
   const work=budget();
   const common=commonDivisor(equations,work);
   if(!common)return;
+  return splitBy(equations,common,work);
+}
+function splitBy(equations:readonly Equation[],common:Equation,work:Budget){
   const residual=equations.map(f=>{
     const q=quotient(f,common,work);
     if(!q)throw new Error('公共因子整除校验失败');
@@ -653,6 +684,43 @@ function reduceSupport(e:Equation):Equation{
   try{return squareFreeForm(e,budget());}
   catch{return e;}
 }
+// With A nonzero, F = A t^4 + B t^3 + C t^2 + ... determines
+// Q = 8 A^2 t^2 + 4 A B t + 4 A C - B^2 as the only possible
+// square root up to scale. Verify Q^2 = 64 A^3 F in the selected
+// field. A nonzero 8 A C - 3 B^2 rules out a repeated plane in Q.
+function doubleQuadric(field:SelectedField,source:AlgebraicForm,i:number,work:Budget){
+  // Reserve tight budgets for the ordinary directional proof. This
+  // attempt costs <=10+6+18+35+100 accumulations, even on a miss.
+  if(work.left<16384||source.size>35)return;
+  const terms=[...source.values()];
+  if(terms.some(({powers:p})=>p.length!==4||p.some(n=>!Number.isSafeInteger(n)||n<0)||
+    p[0]+p[1]+p[2]+p[3]!==4))return;
+  const a=terms.find(t=>t.powers[i]===4)!.value;
+  const {accumulate,to}=algebraicForms(field,work);
+  const q:AlgebraicForm=new Map(),rank:AlgebraicForm=new Map();
+  const cubic=terms.filter(t=>t.powers[i]===3);
+  const scale=(value:Poly,n:bigint)=>value.map(x=>times(x,[n,1n]));
+  for(const t of terms){
+    const n=t.powers[i];
+    if(n<2)continue;
+    const p=t.powers.slice();p[i]-=2;
+    const value=field.mul(a,t.value);
+    accumulate(q,p,scale(value,n===4?8n:4n));
+    if(n===2)accumulate(rank,p,scale(value,8n));
+  }
+  for(const u of cubic)for(const v of cubic){
+    const p=u.powers.map((x,j)=>j===i?0:x+v.powers[j]),value=field.mul(u.value,v.value);
+    accumulate(q,p,scale(value,-1n));
+    accumulate(rank,p,scale(value,-3n));
+  }
+  if(!rank.size)return;
+  const residual:AlgebraicForm=new Map(),factor=scale(field.mul(a,field.mul(a,a)),-64n);
+  for(const t of terms)accumulate(residual,t.powers,field.mul(t.value,factor));
+  for(const u of q.values())for(const v of q.values())
+    accumulate(residual,u.powers.map((x,j)=>x+v.powers[j]),field.mul(u.value,v.value));
+  if(!residual.size)return to(q);
+}
+
 // Rounding a repeated algebraic line before taking the support can turn it
 // into a cluster of unrelated roots. Use the same directional identity as
 // over Q, with both divisions verified in the selected real embedding.
@@ -661,11 +729,23 @@ function algebraicSupport(e:Equation,work:Budget){
   const field=new CoefficientField(e.terms.map(t=>t.coefficient));
   if(field.dimension>8)throw new Error('代数支撑的系数域超出预算');
   const {from,to,accumulate}=algebraicForms(field,work);
-  const v=directions.find(row=>extensionSubstitute(field,e,row.map(x=>[x])).length);
+  // A nonzero pure quartic coefficient supplies the square proof and
+  // keeps its fallback derivative in the same small coefficient field.
+  // At other degrees retain the mixed direction: it can annihilate
+  // entire powers and make the difference between fitting and exceeding
+  // the original interpolation budget.
+  const source=from(e),axes=[0,1,2,3];
+  const pivot=e.degree===4?axes.find(i=>source.has(axes.map(j=>i===j?4:0).join())):undefined;
+  if(pivot!==undefined)try{
+    const quadric=doubleQuadric(field,source,pivot,work);
+    if(quadric)return quadric;
+  }catch{/* The unscaled directional identity may still fit. */}
+  const v=pivot===undefined?directions.find(row=>extensionSubstitute(field,e,row.map(x=>[x])).length):
+    axes.map(j=>j===pivot?one:zero);
   if(!v)throw new Error('未能认证平方自由方向');
   const derivative:AlgebraicForm=new Map();
-  for(const t of from(e).values())t.powers.forEach((n,i)=>{
-    if(!n)return;
+  for(const t of source.values())t.powers.forEach((n,i)=>{
+    if(!n||!v[i][0])return;
     const powers=t.powers.slice();powers[i]--;
     accumulate(derivative,powers,field.mul(t.value,[times(integer(n),v[i])]));
   });
@@ -773,6 +853,20 @@ export function separateCurve(equations:readonly Equation[],surface?:Equation){
 
 export type CurvePair=readonly [Equation,Equation];
 
+function canonicalLine(planes:readonly Equation[]):CurvePair{
+  const [a,b]=lineBasis(planes).rows.map(row=>equation(linear(row)));
+  return [a,b];
+}
+
+// The complementary factor of a verified ideal product is generated
+// by these independent linear forms. The other factor is a nonplanar
+// integral curve, so it cannot contribute another common divisor.
+export function linearComponent(equations:readonly Equation[],planes:readonly Equation[]){
+  if(planes.length===1)return splitBy(equations,equation(polynomial(planes[0]),true),budget());
+  const commonCurve=canonicalLine(planes);
+  return {commonCurve,commonCurves:[commonCurve]};
+}
+
 // Search for rational carrier planes in the input and in homogeneous ideal
 // consequences. Only the gcd of ALL original restrictions can certify a
 // curve. A plane factor of one equation alone is never sufficient.
@@ -805,8 +899,7 @@ export function planarComponents(equations:readonly Equation[],surface:Equation|
     if(warning)throw new Error(warning);
     for(const entry of planes){
       // The row space, not a particular pair of carriers, identifies a line.
-      const [a,b]=lineBasis([plane,entry.equation]).rows.map(row=>equation(linear(row)));
-      const line=[a,b] as const;
+      const line=canonicalLine([plane,entry.equation]);
       curves.set(JSON.stringify(line),line);
     }
     // Any remaining nonlinear part has no rational line factor, so it

@@ -2,7 +2,8 @@ import {patchSampler,patchTerms,rationalPatch} from './parameter-patch.ts';
 import {refineSurfaceStrips} from './surface-strips.ts';
 import {localParameterMesh} from './parameter-local.ts';
 import {curveGrid,curveWork,surfaceCell} from './parameter-refinement.ts';
-import {mathLimits,type SurfaceFocus} from '@projective3d/contracts';
+import {displayRational as numeric,mathLimits,type SurfaceFocus} from '@projective3d/contracts';
+export {numeric};
 /** Bounded exact rational polynomial grammar. Never evaluates source code. */
 export type Rational=readonly [bigint,bigint];
 export interface PolynomialTerm{powers:readonly [number,number];coefficient:string}
@@ -57,14 +58,14 @@ export const sparseConstructionLimits:Readonly<PolynomialLimits>=Object.freeze({
   maxAxisDegree:Number.MAX_SAFE_INTEGER,maxTerms:65536,maxProducts:8_000_000
 });
 type ParseMeter={products:number;peakTerms:number;inputExponent:number;coefficientBits:number};
-type ParseBudget=PolynomialLimits&{bound:bigint;meter?:ParseMeter;checkpoint?:()=>void};
+type ParseBudget=PolynomialLimits&{bound:bigint;lower:bigint;meter?:ParseMeter;checkpoint?:()=>void};
 function peak(b:ParseBudget,terms:number){
   if(b.meter)b.meter.peakTerms=Math.max(b.meter.peakTerms,terms);
 }
 function checkCoefficient(v:Rational,budget:ParseBudget){
   if(budget.meter)budget.meter.coefficientBits=Math.max(budget.meter.coefficientBits,
     (v[0]<0n?-v[0]:v[0]).toString(2).length,v[1].toString(2).length);
-  if(v[0]>=budget.bound||v[0]<=-budget.bound||v[1]>=budget.bound)
+  if(v[0]>=budget.bound||v[0]<=budget.lower||v[1]>=budget.bound)
     throw new PolynomialBudgetError('多项式系数位数超出预算');
 }
 export function multiply(a:Polynomial,b:Polynomial,limit=12,wide=false):Polynomial{
@@ -116,7 +117,11 @@ export function parseBudgetedTerms(source:string,variables:readonly string[],lim
   if(settings.maxProducts>sparseConstructionLimits.maxProducts||settings.maxTerms>sparseConstructionLimits.maxTerms||settings.maxCoefficientBits>4*mathLimits.scalar||
     (settings.geometricVariables??0)>variables.length)
     throw new PolynomialBudgetError('多项式预算超出计算上限');
-  return readTerms(source,variables,{...settings,bound:1n<<BigInt(settings.maxCoefficientBits),meter,checkpoint});
+  // Negating a full construction limit allocates 64 KiB. Reuse both
+  // signs for every intermediate product and sum at this exact limit.
+  const full=settings.maxCoefficientBits===constructionLimits.maxCoefficientBits;
+  const bound=full?wideBound:1n<<BigInt(settings.maxCoefficientBits);
+  return readTerms(source,variables,{...settings,bound,lower:full?wideLow:-bound,meter,checkpoint});
 }
 function readTerms(source:string,variables:readonly string[],limits?:ParseBudget){
   const zero=()=>Array<number>(Math.max(2,variables.length)).fill(0);
@@ -242,17 +247,6 @@ function readTerms(source:string,variables:readonly string[],limits?:ParseBudget
   }
   const result=expression();if(position!==tokens.length)throw new Error('表达式含有不支持的内容');
   return[...result.values()].filter(t=>t.value[0]).map(t=>({powers:t.powers,coefficient:inputCoefficient(t.value)}));
-}
-export function numeric(s:string){
-  const [n,d='1']=s.split('/');
-  let result=Number(n)/Number(d);
-  if(!Number.isFinite(Number(n))||!Number.isFinite(Number(d))){
-    const digits=n.replace(/^-/,''),sign=n.startsWith('-')?-1:1;
-    const a=digits.slice(0,16),b=d.slice(0,16);
-    result=sign*Number(a)/Number(b)*10**((digits.length-a.length)-(d.length-b.length));
-  }
-  if(!Number.isFinite(result))throw new Error('参数超出显示数值范围');
-  return result;
 }
 export function samplePolynomialMap(expressions:readonly string[],ranges:readonly string[],surface:boolean,resolution=surface?40:256){
   const polynomials=expressions.map(e=>parsePolynomial(e,surface?['u','v']:['t']));

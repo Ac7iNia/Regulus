@@ -4,6 +4,7 @@ import {changeVariables,coefficient,encode,factorForm,plus,times,univariate as u
 import {smoothReduction} from './singular-smooth.ts';
 import {spaceConeEvidence} from './singular-space.ts';
 import {geometricFactors,orbitStructure,type Part} from './singular-cone-factors.ts';
+import {highDirection} from './singular-cone-direction.ts';
 import {countReal} from './singular-resolution.ts';
 
 type Evidence={label:string;value:string};
@@ -268,14 +269,21 @@ export function coneEvidence(r:Ring,forms:P[],d:number):Evidence[]{
   let structured=false;
   try{
     structured=r.names.length>=3&&orbitStructure(r,f);
-    if(!structured&&r.names.length===3&&d>2)try{
+    const early=!structured&&d>16&&smoothReduction(r,f,d);
+    if(!early&&!structured&&r.names.length===3&&d>16)try{
+      const direction=r.optional(32768,()=>highDirection(r,f,d));
+      if(direction)return direction;
+    }catch{ /* A rational high-multiplicity direction need not exist. */ }
+    if(!early&&!structured&&r.names.length===3&&d>2)try{
       const mixed=mixedPencil(r,f,d);
       if(mixed)return mixed;
     }catch{ /* Failure of a proposed pencil does not preclude the original certificates. */ }
-    const smooth=(!structured||d===2)&&smoothReduction(r,f,d);
+    const smooth=early||d<=16&&(!structured||d===2)&&smoothReduction(r,f,d);
     if(smooth)return [
       {label:'切锥分解',value:'有理域及复数域不可约'},
-      {label:'光滑约化',value:'模 '+smooth.prime+', 消去 '+smooth.axis+', 两个 '+smooth.degree+' 次齐次结式互素'},
+      {label:'光滑约化',value:'模 '+smooth.prime+('compression' in smooth?
+        ', 偏导指数除以 '+smooth.compression+', 齐次倍式满秩 '+smooth.rank:
+        ', 消去 '+smooth.axis+', 两个 '+smooth.degree+' 次齐次结式互素')},
     ];
     const split=linearFamilies(r,f,d);
     if(split)return split;

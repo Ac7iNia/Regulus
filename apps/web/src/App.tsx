@@ -1,3 +1,6 @@
+import {defaults as initialInfinity,type Settings as InfinitySettings} from './infinityGeometry';
+import {InfinityFocus} from './InfinityFocus';
+import {keepGeneratedSelection} from './dragSelection';
 import './algebraComputeWorker';
 import {hoverSelect} from './wheelSelect';
 import {initialViewOptions} from '@projective3d/contracts';
@@ -64,7 +67,8 @@ import {baryDragData,bindingMode} from '@projective3d/basic/tetrahedron';
 import {PointCoordinates} from './PointCoordinates';
 import {FrameProperties} from './FrameProperties';
 import {canvasLabels,frameLabels} from '@projective3d/library';
-import {AlgebraicDiagnostics} from './AlgebraicDiagnostics';
+import {supportsAlgebraicDiagnostics} from './AlgebraicDiagnostics';
+import {buildAlgebraicExtraction} from './curveTools';
 import {ObjectPanel} from './ObjectPanel';
 import {SectionHandle,useSectionPreview} from './SurfaceSectionControls';
 import {LabelRename} from './ObjectFields';
@@ -80,7 +84,7 @@ import {CanvasWidgets} from './CanvasWidgets';
 import {CanvasSliders} from './CanvasSliders';
 import {PageTextProperties,PageTextTree} from './PageTextObjects';
 import {CommandWindow,useCommandWindow} from './CommandWindow';
-import {commandCatalog} from './commandCatalog';
+import {createCommandCatalog} from './commandCatalog';
 import {frameCenter} from '@projective3d/document';
 import {SelectionToolbar} from './SelectionToolbar';
 import {applyStyleBrushToDefinitions,canBrushObject,extractBrushStyle,type BrushStyle} from './styleBrush';
@@ -100,7 +104,7 @@ const PlaneView=lazy(()=>import('./PlaneView').then(m=>({default:m.PlaneView})))
 const LineSpace=lazy(()=>import('./LineSpace').then(m=>({default:m.LineSpace})));
 const SphereSpace=lazy(()=>import('./SphereSpace').then(m=>({default:m.SphereSpace})));
 const AlgebraWindow=lazy(()=>import('./AlgebraWindow').then(m=>({default:m.AlgebraWindow})));
-const ProjectiveBallWindow=lazy(()=>import('./ProjectiveBallWindow').then(m=>({default:m.ProjectiveBallWindow})));
+const InfinityPlaneWindow=lazy(()=>import('./InfinityPlaneWindow').then(m=>({default:m.InfinityPlaneWindow})));
 const DependencyWindow=lazy(()=>import('./DependencyWindow').then(m=>({default:m.DependencyWindow})));
 
 const empty:DisplaySnapshot={revision:0,points:[],segments:[],faces:[]};
@@ -119,6 +123,8 @@ function useWorkspaceCore(perform:(action:(model:DocumentSession)=>void,focusOnL
   const [selectedTextId,setSelectedText]=useState<string>();
   const [dependencies,showDependencies]=useState(false);
   const [projectiveBall,showProjectiveBall]=useState(false);
+  const [infinityView,setInfinityView]=useState<InfinitySettings>();
+  const [infinityFocus,setInfinityFocus]=useState<{id:string;index?:number}>();
   const modes=useRef(new Map<string,DragMode>());
   const shelf=useToolShelf();
   const recallTool=useRef<(()=>boolean)|null>(null);
@@ -174,8 +180,8 @@ function useWorkspaceCore(perform:(action:(model:DocumentSession)=>void,focusOnL
   }
   const {arrangement,view:mainRect,dockTree,desktop}=panes.layout;
   const readViews=useCallback(()=>captureViews({arrangement,view:mainRect,dockTree,desktop},panes.active,cameraObjects,
-    planeWindows.snapshot(true),id=>scene.get(id)?.cameraState(),{dependencies,projectiveBall,lineSpace:lineSettings,sphereSpace:sphereSettings,mainGuideHidden,bookmarks,localHidden,pinnedObjects,algebra,algebraActive:panes.algebraActive}),
-    [arrangement,mainRect,dockTree,desktop,panes.active,cameraObjects,planeWindows.snapshot,scene,bookmarks,localHidden,pinnedObjects,algebra,panes.algebraActive,mainGuideHidden,dependencies,projectiveBall,lineSettings,sphereSettings]);
+    planeWindows.snapshot(true),id=>scene.get(id)?.cameraState(),{dependencies,projectiveBall,infinityView,lineSpace:lineSettings,sphereSpace:sphereSettings,mainGuideHidden,bookmarks,localHidden,pinnedObjects,algebra,algebraActive:panes.algebraActive}),
+    [arrangement,mainRect,dockTree,desktop,panes.active,cameraObjects,planeWindows.snapshot,scene,bookmarks,localHidden,pinnedObjects,algebra,panes.algebraActive,mainGuideHidden,dependencies,projectiveBall,infinityView,lineSettings,sphereSettings]);
   const drafts=useDrafts(session,viewport,state,dragging,options,grouped,menu==='file'||panels.showStartup,readViews,!!cameraObjects.length);
   const rememberPlane=useCallback((id:string,settings:PlaneSettings)=>{
     planeWindows.remember(id,settings);
@@ -255,9 +261,10 @@ function useWorkspaceCore(perform:(action:(model:DocumentSession)=>void,focusOnL
     faces:lineGuides.faces.length?[...viewSnapshot.faces,...lineGuides.faces]:viewSnapshot.faces,
   },shortLabels,bary),locks),[viewSnapshot,shortLabels,bary,locks,lineGuides]);
   const catalogVisible=!dragging&&(!commandWindow.layout.collapsed||programMode==='floating');
+  const commandCatalog=useMemo(createCommandCatalog,[]);
   const catalog=useMemo(()=>catalogVisible?
     commandCatalog(state.definitions,state.imports??[],choices,state.frameId,options.frameNotation,state.results):[],
-    [catalogVisible,state.definitions,state.imports,choices,state.frameId,options.frameNotation,state.results]);
+    [commandCatalog,catalogVisible,state.definitions,state.imports,choices,state.frameId,options.frameNotation,state.results]);
   const selectedObject=state.definitions.find(d=>d.id===selected);
   const page=usePageTexts(state,names,options.precision??8,(texts,key)=>perform(m=>m.change(d=>d.setPageTexts(texts,key))));
   const selectedText=page.texts.find(t=>t.id===selectedTextId);
@@ -293,7 +300,7 @@ function useWorkspaceCore(perform:(action:(model:DocumentSession)=>void,focusOnL
   const showSelection=selectedObject&&(collapsed||!!query||hasDrawing(selectedObject.kind));
 
   return {...model,...views,...panels,...selectionState,
-    scene,appearance,hoverTargets,drawingKey,switchDrawing,selectedTextId,setSelectedText,dependencies,showDependencies,projectiveBall,showProjectiveBall,modes,
+    scene,appearance,hoverTargets,drawingKey,switchDrawing,selectedTextId,setSelectedText,dependencies,showDependencies,projectiveBall,showProjectiveBall,infinityView,setInfinityView,infinityFocus,setInfinityFocus,modes,
     shelf,recallTool,panes,setStyleEditor,previewStyle,preselect,search,setSearch,fileInput,algebraOpen,setAlgebra,algebra,
     lineSettings,setLineSettings,lineSpace,lineFocus,focusLine,toolPicks,setLineGuides,commandWindow,commandInput,
     sphereSettings,setSphereSettings,sphereSpace,sphereFocus,focusSphere,
@@ -433,7 +440,7 @@ export function App(){
         spaceCamera={()=>scene.get(sheetCameraSource.current)?.cameraState()??viewport.current?.cameraState()}
         labelMove={(owner,offset,direction)=>perform(m=>m.change(doc=>movePlaneLabel(doc,id,owner,offset,direction)))}
         labelLayout={(action,targets)=>perform(m=>m.change(doc=>editPlaneLabels(doc,id,action,targets)))}
-        begin={(key,screen)=>{select(key);math.planeDrag.current?.begin(key,screen);}}
+        begin={(key,screen)=>{if(!keepGeneratedSelection(state.definitions,selected,key))select(key);math.planeDrag.current?.begin(key,screen);}}
         change={(build,p)=>math.planeDrag.current?.change(build,p)}
         end={cancel=>math.planeDrag.current?.end(cancel)}/></Suspense>
     }];
@@ -551,7 +558,10 @@ export function App(){
     setMenu(null);setProgramMode('floating');
     panes.host.current?.querySelector<HTMLTextAreaElement>('.program-floating textarea')?.focus();
   }
-  return <ToolPickContext value={toolPicks}><StylePreviewContext value={setStyleEditor}><TraceContext value={scene.traces}><Precision value={options.precision??8}><div className="app-shell" onDoubleClickCapture={e=>{
+  return <InfinityFocus value={(id,index)=>{
+    if(!projectiveBall)toggleProjectiveBall();else panes.raise('projective-ball');
+    workspace.setInfinityFocus({id,index});
+  }}><ToolPickContext value={toolPicks}><StylePreviewContext value={setStyleEditor}><TraceContext value={scene.traces}><Precision value={options.precision??8}><div className="app-shell" onDoubleClickCapture={e=>{
     if(dragging||active||insertActive||e.ctrlKey||e.metaKey||!(e.target instanceof Element))return;
     const id=e.target.closest('[data-rename-object]')?.getAttribute('data-rename-object');
     if(id){e.stopPropagation();renameAtLabel(id,e);}
@@ -595,7 +605,7 @@ export function App(){
         setMenu(null);setBackup({revision:session.current!.document.revision,range});
       }:undefined}
       onPublish={status.state==='ready'&&!active&&!forView(cameraKey).active&&!state.pending&&!dragging?
-        ()=>{setMenu(null);publish({id:selectedCamera?.id??cameraKey});}:undefined}
+        ()=>{setMenu(null);publish({id:panes.active==='projective-ball'?'projective-ball':selectedCamera?.id??cameraKey});}:undefined}
       dock={panes.layout.dock} onDock={side=>{panes.dockAt(side);setMenu(null);}} onLayoutReset={()=>{
         panes.reset();planeWindows.resetPlacement();commandWindow.reset();
         setSphereSettings(s=>s?.rect?{...s,rect:undefined}:s);
@@ -648,10 +658,15 @@ export function App(){
           selectionTools={(viewport,focusable)=>selectionTools('sphere-space',{viewport,focusable})}
           sphereView={sphereView} onSphereView={changeSphereView} tool={forView('sphere-space')} actions={actions('sphere-space')}/></Suspense>
       }]:[],...projectiveBall?[{
-        id:'projective-ball',title:'射影球',close:toggleProjectiveBall,
-        content:<Suspense fallback={null}><ProjectiveBallWindow key={drawingKey} snapshot={displayState.snapshot}
-          options={options} power={workspace.power} dark={appearance.tones.canvas==='dark'} disabled={dragging||!ready}
-          selection={selection} selected={selected} select={select} extend={extend} multiple={pickMany||insertActive}/></Suspense>
+        id:'projective-ball',title:'无穷远平面',close:toggleProjectiveBall,
+        rect:workspace.infinityView?.rect,saveRect:(rect?:WindowRect)=>workspace.setInfinityView(s=>({...s??initialInfinity,rect})),
+        content:<Suspense fallback={null}><InfinityPlaneWindow key={drawingKey} state={state} scene={scene} recallTool={panes.active==='projective-ball'?recallTool:undefined}
+          options={options} dark={appearance.tones.canvas==='dark'} disabled={dragging||!ready} names={workspace.shortLabels}
+          selection={selection} selected={selected} select={select} extend={extend} multiple={pickMany||insertActive}
+          settings={workspace.infinityView??initialInfinity} configure={patch=>{workspace.setInfinityView(s=>({...s??initialInfinity,...patch}));drafts.schedule();}}
+          drag={math.planeDrag.current} preselect={workspace.preselect} locks={locks} focus={workspace.infinityFocus}
+          stage={input=>!toolPicks.active&&currentTool.infinityInput(input)} picking={!!active||toolPicks.active} pick={id=>toolPicks.active?toolPicks.pick(id):currentTool.card(id)}
+          add={defs=>perform(model=>{model.change(doc=>doc.add(defs));select(defs.at(-1)!.id);})}/></Suspense>
       }]:[],...dependencies?[{
         id:'dependencies',title:'依赖窗口',close:()=>toggleDependencyWindow(),
         content:<Suspense fallback={null}><DependencyWindow key={drawingKey} definitions={state.definitions} results={state.results} styles={state.defaultStyles}
@@ -822,18 +837,23 @@ export function App(){
             !('coordinates' in inspection.result)?
             <FrameProperties vertices={inspecting.inputs.map(id=>state.definitions.find(o=>o.id===id)?.name??'?')}
               editable={inspected?.tool.name.startsWith('Bary')&&inspected.parameters.scalars?inspected.parameters.scalars:undefined}
-              data={inspection.result} notation={options.frameNotation} frameName={inspecting.name}/>:null}
-          {inspected&&inspectedResult?.status==='valid'&&!inspectedResult.value.approximate&&
-            (['tetrahedron','quadric','sphere'].includes(inspected.kind)||inspected.kind==='surface'&&inspectedResult.value.equations?.length===1&&inspectedResult.value.equations[0].degree>1)&&
-            <AlgebraicDiagnostics key={inspected.id} objectId={inspected.id} value={inspectedResult.value}
-              revision={state.snapshot.revision} paused={dragging||state.pending} extract={()=>perform(m=>{
-                if(m.state.pending||m.state.snapshot.revision!==state.snapshot.revision||!m.document.definitions.includes(inspected))
-                  throw new Error('对象已更新, 请重新选择');
-                if(!hasLibrary(m.document.imports,BASIC_IMPORT))throw new Error('请先导入 basic');
-                const tag=inspected.kind==='surface'?'':inspected.kind==='sphere'?'Sphere':'Quadric';
-                const defs=buildDefinition('SingularPoints'+tag,[inspected],[],m.document.definitions,undefined,m.document.frameId);
-                m.change(doc=>doc.add(defs));choose(null);setSearch(null);select(defs[0].id);
-              })}/>}</>}
+              data={inspection.result} notation={options.frameNotation} frameName={inspecting.name}/>:null}</>}
+          algebraic={inspected&&inspectedResult?.status==='valid'&&supportsAlgebraicDiagnostics(inspected.kind,inspectedResult.value)?{
+            revision:state.snapshot.revision,
+            paused:dragging||state.pending,
+            extract:(source,value,revision,action,chosen)=>perform(m=>{
+              if(m.state.pending||m.state.snapshot.revision!==revision)
+                throw new Error('对象已更新, 请重新选择');
+              const current=m.document.definitions.find(o=>o.id===source.id);
+              const currentResult=m.state.results.get(source.id);
+              if(!current||currentResult?.status!=='valid'||currentResult.value!==value)
+                throw new Error('对象已更新, 请重新选择');
+              if(!hasLibrary(m.document.imports,BASIC_IMPORT))throw new Error('请先导入 basic');
+              const defs=buildAlgebraicExtraction(current,action,m.document.definitions,chosen,m.document.frameId);
+              m.change(doc=>doc.add(defs));
+              choose(null);setSearch(null);select(defs[0].id);
+            })
+          }:undefined}
           frameData={inspected?.kind!=='point'&&inspecting&&inspection&&inspection.id===inspectionId.current&&!state.pending&&!dragging&&
             'coordinates' in inspection.result?{frameName:inspecting.name,coordinates:inspection.result.coordinates,vector:'vector' in inspection.result&&inspection.result.vector}:undefined}
           state={state} dragging={dragging}
@@ -849,5 +869,5 @@ export function App(){
 
     </Workspace>
     <WorkspaceModals workspace={workspace} projects={tabs} math={math} actions={dialogs} onDeleteObjects={deleteObjects}/>
-  </div></Precision></TraceContext></StylePreviewContext></ToolPickContext>;
+  </div></Precision></TraceContext></StylePreviewContext></ToolPickContext></InfinityFocus>;
 }

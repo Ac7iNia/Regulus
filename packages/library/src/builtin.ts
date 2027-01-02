@@ -3,7 +3,7 @@ import type {ConstructionDefinition,LibraryImport,ToolReference,ObjectKind} from
 
 export const basicLibrary = {package:'projective3d.basic',version:'0.1.0',alias:'basic'} as const;
 export const doubleSixColors=['#2874b6','#d24b38'] as const;
-export const objectColors:Record<ObjectKind,string>={metric:'#228d91',tensor:'#7559ae',movingFrame:'#288a88',kleinQuadric:'#357b98',lieSphere:'#b46344',sphereFamily:'#117d83',lineFamily:'#187f94',projectiveMap:'#a066b3',isoconjugation:'#a066b3',list:'#6054d8',matrix:'#6054d8',vector:'#d57434',point:defaultPointColor,line:'#4b638e',segment:'#4b638e',plane:'#7797c7',sphere:'#b38b58',quadric:'#9676aa',circle:'#4b638e',curve:'#4b638e',surface:'#9676aa',scalar:'#49775d',pointSet:'#b35348',triangle:'#4285be',polygon:'#4285be',tetrahedron:'#6b9077',pentahedron:'#267c70'};
+export const objectColors:Record<ObjectKind,string>={metric:'#228d91',tensor:'#7559ae',movingFrame:'#288a88',kleinQuadric:'#357b98',lieSphere:'#b46344',quadricSystem:'#7267ac',sphereFamily:'#117d83',lineFamily:'#187f94',projectiveMap:'#a066b3',isoconjugation:'#a066b3',list:'#6054d8',matrix:'#6054d8',vector:'#d57434',point:defaultPointColor,line:'#4b638e',segment:'#4b638e',plane:'#7797c7',sphere:'#b38b58',quadric:'#9676aa',circle:'#4b638e',curve:'#4b638e',surface:'#9676aa',scalar:'#49775d',pointSet:'#b35348',triangle:'#4285be',polygon:'#4285be',tetrahedron:'#6b9077',pentahedron:'#267c70'};
 
 // Look up the original by the stored argument order, not the picking order.
 // A rotation may have a scalar dependency after the geometric arguments.

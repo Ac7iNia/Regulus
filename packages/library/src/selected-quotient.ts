@@ -125,9 +125,7 @@ export function algebraicQuotient(f:Poly,interval:Interval,a:Poly,b:Poly){
   if(g.length>1&&rootTest(g)(interval))throw new Error('所选代数根处分母为零');
   let modulus=quotient(f,g);
   for(let h=common(modulus,b);h.length>1;h=common(modulus,b))modulus=quotient(modulus,h);
-  const denominator=divRem(b,modulus).r;
-  const inverse=integralInverse(modulus,denominator)??ordinaryInverse(modulus,denominator);
-  const residue=residueProduct(modulus,a,inverse);
+  const residue=residueQuotient(modulus,a,b);
   const test=common(modulus,residue);
   return {residue,modulus,isZero:test.length>1&&rootTest(test)(interval)};
 }
@@ -140,6 +138,16 @@ function ordinaryInverse(r:Poly,s:Poly){
   }
   if(r.length!==1)throw new Error('代数数求逆未完成');
   return scale(u,divide(one,r[0]));
+}
+
+// Here the caller has proved b invertible modulo the entire f. In a
+// separating algebra a large intermediate inverse may cancel against a
+// moment numerator. Keep the integer row guard and the rational fallback
+// for denominators that do not admit a small common scale.
+export function residueQuotient(f:Poly,a:Poly,b:Poly){
+  const denominator=divRem(b,f).r;
+  const inverse=integralInverse(f,denominator)??ordinaryInverse(f,denominator);
+  return residueProduct(f,a,inverse);
 }
 
 // Interpolation is performed only after the full characteristic

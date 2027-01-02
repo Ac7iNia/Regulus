@@ -326,7 +326,7 @@ export function Toolbar({catalog,shelf:{state,update},active,disabled,onSelect,i
         {!list&&<><div className="tool-category">
           <span>{currentMenu.label}工具</span>{favorite(currentMenu.group,currentMenu.label)}
         </div><hr/></>}
-        {planar&&!editing&&currentMenu.group==='projective'&&<div className="tool-category">
+        {planar&&!catalog&&!editing&&currentMenu.group==='projective'&&<div className="tool-category">
           <button className="menu-item" aria-label="投影与射影对应" aria-haspopup="dialog" disabled={disabled||!openProjection}
             onClick={e=>{
               const anchor=trigger.current;

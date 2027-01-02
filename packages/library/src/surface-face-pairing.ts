@@ -14,26 +14,64 @@ const midpoint=(a:V,b:V):V=>[(a[0]+b[0])/2,(a[1]+b[1])/2,(a[2]+b[2])/2];
 // a small value after cancellation is never a certificate of separation.
 export function faceSeparator(e:Equation,field:Field){
   const n=e.degree;
-  const terms=e.terms.map(t=>({c:numeric(t.coefficient),axes:t.powers.flatMap((p,i)=>Array<number>(p).fill(i))}));
+  const count=e.terms.length;
+  const coefficients=new Float64Array(count),axes=new Uint8Array(count*n);
+  let valid=true;
+  for(let q=0;q<count;q++){
+    const {coefficient,powers}=e.terms[q];
+    const c=coefficients[q]=numeric(coefficient);
+    let pos=n*q;
+    for(let i=0;i<powers.length;i++){
+      const k=powers[i];
+      if(i>3||!Number.isInteger(k)||k<0||pos+k>n*(q+1)){valid=false;break;}
+      axes.fill(i,pos,pos+k);pos+=k;
+    }
+    if(!valid||!c||!Number.isFinite(c)||pos!==n*(q+1)){valid=false;break;}
+  }
   const total=new Float64Array(n+1),size=new Float64Array(n+1);
   const row=new Float64Array(n+1),mag=new Float64Array(n+1);
-  const guard=Number.EPSILON*(4*terms.length+16*n+32);
-  function segment(a:V,b:V,crossing=false){
-    total.fill(0);size.fill(0);
-    for(const {c,axes} of terms){
-      if(!c||axes.length!==n)return 0;
+  const guard=Number.EPSILON*(4*count+16*n+32);
+  const same=(x:number,y:number)=>x>=0&&y>=0||x<=0&&y<=0;
+  // Inside one closed octant the two endpoint factors of each axis
+  // have the same weak sign. All nonzero entries of a single monomial
+  // row therefore have one sign at EACH step. Its absolute row equals
+  // the separate magnitude recurrence, including the rounding order.
+  // Take absolute values before summing different monomials.
+  function signedRows(a:V,b:V){
+    for(let q=0;q<count;q++){
+      row[0]=coefficients[q];
+      for(let i=0;i<n;i++){
+        const d=axes[n*q+i],x=d===3?1:a[d],y=d===3?1:b[d];
+        row[i+1]=row[i]*y;
+        for(let j=i;j>=1;j--)row[j]=row[j]*x+row[j-1]*y;
+        row[0]*=x;
+      }
+      for(let i=0;i<=n;i++){total[i]+=row[i];size[i]+=Math.abs(row[i]);}
+    }
+  }
+  function mixedRows(a:V,b:V){
+    for(let q=0;q<count;q++){
+      const c=coefficients[q];
       row[0]=c;mag[0]=Math.abs(c);
       for(let i=0;i<n;i++){
-        const d=axes[i],x=d===3?1:a[d],y=d===3?1:b[d];
+        const d=axes[n*q+i],x=d===3?1:a[d],y=d===3?1:b[d];
+        const u=Math.abs(x),v=Math.abs(y);
         row[i+1]=mag[i+1]=0;
         for(let j=i+1;j>=1;j--){
           row[j]=row[j]*x+row[j-1]*y;
-          mag[j]=mag[j]*Math.abs(x)+mag[j-1]*Math.abs(y);
+          mag[j]=mag[j]*u+mag[j-1]*v;
         }
-        row[0]*=x;mag[0]*=Math.abs(x);
+        row[0]*=x;mag[0]*=u;
       }
       for(let i=0;i<=n;i++){total[i]+=row[i];size[i]+=mag[i];}
     }
+  }
+  function segment(a:V,b:V,crossing=false){
+    if(!valid||!Number.isFinite(a[0])||!Number.isFinite(a[1])||!Number.isFinite(a[2])||
+        !Number.isFinite(b[0])||!Number.isFinite(b[1])||!Number.isFinite(b[2]))return 0;
+    total.fill(0);size.fill(0);
+    const octant=same(a[0],b[0])&&same(a[1],b[1])&&same(a[2],b[2]);
+    if(octant)signedRows(a,b);else mixedRows(a,b);
     let sign=Math.sign(total[0]),changed=false;
     for(let i=0;i<=n;i++){
       const margin=guard*size[i]+Number.MIN_VALUE*128;
@@ -85,7 +123,7 @@ export function faceSeparator(e:Equation,field:Field){
   // Search a face lattice for a polygonal cut. The lattice only proposes
   // legs: every accepted segment must be strictly signed in Bernstein
   // form. Returning no path says nothing about the opposite pairing.
-  let work=Math.min(32768,Math.floor(24_000_000/(terms.length*n*n)));
+  let work=Math.min(32768,Math.floor(24_000_000/(count*n*n)));
   function corridor(a:V,c:V){
     const u=a.findIndex((x,i)=>x!==c[i]),v=a.findLastIndex((x,i)=>x!==c[i]);
     if(u===v||work<=0)return;

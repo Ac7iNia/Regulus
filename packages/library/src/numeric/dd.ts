@@ -1,5 +1,6 @@
 import type {NumericMode} from '@projective3d/contracts';
-import {decimalParts,rationalWords} from './binary-source.ts';
+import {decimalParts,rationalWords,units} from './binary-source.ts';
+import {elementaryRange,extraBits,planarRange,unit} from './elementary-range.ts';
 
 export interface DD { readonly hi:number; readonly lo:number }
 export interface ScalarOps<T> {
@@ -10,8 +11,11 @@ export interface ScalarOps<T> {
   unary(out:T,op:string,a:T):void;
 }
 
+// A low word lost at f64 may cause an apparent pole or inadmissible
+// argument. Only arithmetic failures are eligible for a solver retry.
+export class ScalarRangeError extends RangeError {}
 function finite(x:number):number {
-  if (!Number.isFinite(x)) throw new RangeError('数值超出有限范围');
+  if (!Number.isFinite(x)) throw new ScalarRangeError('数值超出有限范围');
   return x;
 }
 function tail(a:number,b:number,sum:number):number {
@@ -59,6 +63,24 @@ const functions:Record<string,(x:number)=>number>={
   asinh:Math.asinh,acosh:Math.acosh,atanh:Math.atanh,abs:Math.abs,
 };
 
+// Outside the fast reduction/squaring range evaluate the represented
+// input, including its low word, against the directed scalar enclosure.
+// Check the final DD image to 98 relative bits plus one subnormal unit.
+const extreme=(x:number)=>Math.abs(x)>2**450||x!==0&&Math.abs(x)<2**-320;
+function extremePair(x:number,y:number){
+  if(extreme(x)||extreme(y))return true;
+  const a=Math.abs(x),b=Math.abs(y);
+  return a!==0&&b!==0&&Math.min(a,b)<Math.max(a,b)*2**-320;
+}
+const lifted=(x:DD)=>units(x.hi)+units(x.lo);
+function reduced([a,b]:[bigint,bigint]):DD{
+  const mid=rationalWords(a+b,unit*2n,true);
+  if(!mid.hi&&(a>0n||b<0n))throw new ScalarRangeError('高精度函数下溢');
+  const center=lifted(mid)<<extraBits,r=((center<0n?-center:center)>>98n)+(1n<<extraBits);
+  if(center-a>r||b-center>r)throw new ScalarRangeError('高精度函数区间过宽');
+  return mid;
+}
+
 // ScalarOps<number> uses indices, not boxed DD values. All arithmetic allows
 // output aliases. Scratch slots at the end are private to a single workspace.
 export class ScalarPool implements ScalarOps<number> {
@@ -101,7 +123,7 @@ export class ScalarPool implements ScalarOps<number> {
   mul(i:number,j:number,k:number) { this.scale(i,j,this.hi[k],this.lo[k]); }
   div(i:number,j:number,k:number) {
     const d=this.hi[k];
-    if (!d) throw new RangeError('分母为零, 无法求值');
+    if (!d) throw new ScalarRangeError('分母为零, 无法求值');
     const q=finite(this.hi[j]/d);
     if (!this.extended) { this.set(i,q);return; }
     const s=this.temp+22;
@@ -194,6 +216,12 @@ export class ScalarPool implements ScalarOps<number> {
     const t=this.temp+5;
     if (!this.hi[y]&&!this.hi[x]) throw new RangeError('零向量无方向角');
     if (!this.extended) { this.set(i,Math.atan2(this.hi[y],this.hi[x]));return; }
+    if(extremePair(this.hi[y],this.hi[x])){
+      const arg=reduced(planarRange(true,lifted(this.read(x)),0n,lifted(this.read(y)),0n));
+      if(Object.is(this.hi[y],-0)&&!this.lo[y]&&this.hi[x]<0)this.set(i,-arg.hi,-arg.lo);
+      else this.load(i,arg);
+      return;
+    }
     this.set(t,Math.atan2(this.hi[y],this.hi[x]));
     // Two Newton rotations, using the cross/dot ratio to avoid normalizing.
     for (let j=0;j<2;++j) {
@@ -210,6 +238,10 @@ export class ScalarPool implements ScalarOps<number> {
     if (op==='+') return this.copy(i,a);
     if (!Object.hasOwn(functions,op)) throw new RangeError('不支持的初等函数');
     if (!this.extended) { this.set(i,functions[op](x));return; }
+    if(extreme(x)||Math.abs(x)===1&&extreme(this.lo[a])||
+      Math.abs(x)>2**28&&(op==='sin'||op==='cos'||op==='tan')||
+      Math.abs(x)>708&&(op==='exp'||op==='sinh'||op==='cosh'))
+      return this.load(i,reduced(elementaryRange(op,lifted(this.read(a)),0n)));
     switch (op) {
       case 'abs':return this.scale(i,a,x<0?-1:1);
       case 'sqrt':return this.sqrt(i,a);
@@ -264,6 +296,7 @@ export const ddSin=(x:DD)=>ddUnary('sin',x);
 export const ddCos=(x:DD)=>ddUnary('cos',x);
 export const ddTan=(x:DD)=>ddUnary('tan',x);
 export function ddHypot(a:DD,b:DD):DD {
+  if(extremePair(a.hi,b.hi))return reduced(planarRange(false,lifted(a),0n,lifted(b),0n));
   const m=dd(Math.max(Math.abs(a.hi),Math.abs(b.hi)));
   if (!m.hi) return m;
   const x=ddDiv(a,m),y=ddDiv(b,m);

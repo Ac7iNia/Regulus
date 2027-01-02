@@ -5,6 +5,7 @@ import {extensionForms,realForm} from './form-factors-extension.ts';
 import {fieldLayers,normPower} from './form-factors-field.ts';
 import {separatedIrreducible} from './form-factors-high.ts';
 import {pack,unpack} from './form-factors-integer.ts';
+import {certifyAlgebraicForm,certifyReduction,proofBudget} from './form-factors-proof.ts';
 import type {FormFactors} from './form-factors.ts';
 import {oversizedCoefficient} from './ideal.ts';
 import {plus,times,type Polynomial,type Rational as Q} from './polynomial.ts';
@@ -33,7 +34,7 @@ function basisTraces(field:SelectedField){
 // compose by multiplying their elements, so no matrix minors are needed.
 // Work in the *whole* defining algebra here, even for a reducible modulus.
 // Only the later exact divisions take place in the chosen embedding.
-function norm(e:Equation){
+export function coefficientNorm(e:Equation){
   const field=selectedField(e.terms.map(t=>t.coefficient)),n=field.dimension;
   if(e.degree*n>256||e.terms.length*n>16384)throw new Error('代数系数范数分解超出预算');
   const traces=basisTraces(field);
@@ -92,7 +93,7 @@ function splitNorm(f:Equation,scalar:string,rationalFactors:(e:Equation)=>FormFa
     const complete=rational.factors.every(h=>h.equation.degree===1||h.proof?.absolute||separatedIrreducible(h.equation,{left:400000}));
     return {...rational,scalar,complete,warning:complete?undefined:'有理因子在指定代数域内尚未完全分解'};
   }
-  const {equation,dimension,field}=norm(f);
+  const {equation,dimension,field}=coefficientNorm(f);
   const candidates=rationalFactors(equation);
   // F divides its norm over the chosen embedding. When the norm is
   // irreducible and has full degree, the field degree bound alone
@@ -158,11 +159,21 @@ function rescale(e:Equation,scales:string[],inverse:boolean){
   })};
 }
 
-export function algebraicFactors(e:Equation,rationalFactors:(e:Equation)=>FormFactors):FormFactors{
+export function algebraicFactors(e:Equation,rationalFactors:(e:Equation)=>FormFactors,proofWork=proofBudget()):FormFactors{
   const field=selectedField(e.terms.map(t=>t.coefficient)),dimension=field.dimension;
   if(e.degree<=2||dimension*e.degree>12){
     try{
-      const split=fieldLayers(e,field);
+      const split=fieldLayers(e,field,h=>{
+        if(!isAlgebraicEquation(h)){
+          const proof=certifyReduction(h,proofWork);
+          if(proof?.absolute||h.degree>12)return proof;
+          const result=rationalFactors(h);
+          if(result.complete)return result.factors;
+          return;
+        }
+        const result=certifyAlgebraicForm(h,proofWork);
+        if(result?.multiplicity===1)return result.proof;
+      });
       if(split)return split;
     }catch{/* An unsuccessful line or excessive arithmetic is not a certificate. */}
   }

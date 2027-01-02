@@ -22,7 +22,7 @@ import {
 import type {WorkspaceModel} from './App.tsx';
 
 export function useProjectTabs(workspace:WorkspaceModel){
-  const {scene,switchDrawing,showDependencies,showProjectiveBall,modes,panes,setSearch,setAlgebra,algebra,setLineSettings,focusLine,requestTool,
+  const {scene,switchDrawing,showDependencies,showProjectiveBall,setInfinityView,setInfinityFocus,modes,panes,setSearch,setAlgebra,algebra,setLineSettings,focusLine,requestTool,
     setSphereSettings,focusSphere,
     setLineGuides,store,redraw,locks,setLocks,swapControls,isolate,setOptions,setPinId,setTreeMode,drafts,select,
     anchors,setAnchors,session,state,ready,dragging,setError,setBases,setBookmarks,setCameras,hideMainGuide,
@@ -97,7 +97,7 @@ export function useProjectTabs(workspace:WorkspaceModel){
         planeWindows.restore(views.planes);
         setCameras(views.cameras);focusLine(0);setLineSettings(views.lineSpace);setLineGuides({segments:[],faces:[]});
         focusSphere(0);setSphereSettings(views.sphereSpace);
-        showDependencies(!!views.dependencies);showProjectiveBall(!!views.projectiveBall);inspectDependencies(undefined);
+        showDependencies(!!views.dependencies);showProjectiveBall(!!views.projectiveBall);setInfinityView(views.infinityView);setInfinityFocus(undefined);inspectDependencies(undefined);
         hideMainGuide(!!views.mainGuideHidden);
         switchDrawing(n=>n+1);requestRename(undefined);
         requestTool(undefined);isolate(null);

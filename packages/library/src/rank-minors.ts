@@ -2,6 +2,7 @@ import {constant} from './ideal.ts';
 import {binaryLevels} from './rank-binary.ts';
 import {cyclicLevels,type CyclicRegion} from './rank-circulant.ts';
 import {cancelRowScales,constantReduction} from './rank-reduction.ts';
+import {directSum} from './rank-direct-sum.ts';
 import type {Polynomial} from './polynomial.ts';
 import {isZero,meanSplit,type Pair,type PolynomialMatrix} from './polynomial-matrix.ts';
 
@@ -278,7 +279,7 @@ export function rankMinors(matrix:PolynomialMatrix){
     const input=distinct(rows,width,matrix);
     const binary=binaryLevels(input,width,matrix);
     if(binary)return binary;
-    const sparse=constantReduction(input,matrix)??input;
+    const sparse=directSum(input,matrix)??constantReduction(input,matrix)??input;
     const cyclic=cyclicLevels(sparse,width,matrix);
     if(cyclic){
       cyclicRegions=cyclic.regions;

@@ -21,15 +21,7 @@ function thresholds(diagonal:Poly[]){
   return levels;
 }
 
-// If all real entries lie in the Q-span of two forms U,V, then
-// A=U C+V D. On V!=0 reduce (U/V) C+D over Q[t]. At V=0 test C
-// separately, and at U=V=0 the original matrix has rank zero.
-export function binaryLevels(rows:Map<number,Pair>[],width:number,matrix:PolynomialMatrix){
-  if(!matrix.large||Math.min(rows.length,width)<6)return;
-  const {ring}=matrix;
-  const cells=rows.flatMap(row=>[...row.values()]);
-  if(cells.length<4*Math.min(rows.length,width))return;
-  const entries=cells.flatMap(pair=>pair.filter(p=>p.size));
+export function binaryBasis(entries:P[],ring:PolynomialMatrix['ring']){
   // A reduced coefficient basis gives coordinates by two lookups. Verify
   // membership, including coefficients of all the remaining monomials.
   const keys=new Set(entries.flatMap(p=>[...p.keys()]));
@@ -58,6 +50,20 @@ export function binaryLevels(rows:Map<number,Pair>[],width:number,matrix:Polynom
     }
   }
   const first=leading(u).powers.join(),second=v.size?leading(v).powers.join():'';
+  return {u,v,first,second};
+}
+
+// If all real entries lie in the Q-span of two forms U,V, then
+// A=U C+V D. On V!=0 reduce (U/V) C+D over Q[t]. At V=0 test C
+// separately, and at U=V=0 the original matrix has rank zero.
+export function binaryLevels(rows:Map<number,Pair>[],width:number,matrix:PolynomialMatrix){
+  if(!matrix.large||Math.min(rows.length,width)<6)return;
+  const {ring}=matrix;
+  const cells=rows.flatMap(row=>[...row.values()]);
+  if(cells.length<4*Math.min(rows.length,width))return;
+  const basis=binaryBasis(cells.flatMap(pair=>pair.filter(p=>p.size)),ring);
+  if(!basis)return;
+  const {u,v,first,second}=basis;
   // Realification sends each complex entry to [Re,-Im; Im,Re]. Its
   // real rank is twice the complex rank, including at V=0 and on [A|B].
   const stride=cells.some(([,im])=>im.size)?2:1;

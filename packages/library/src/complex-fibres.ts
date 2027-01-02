@@ -1,6 +1,6 @@
 import {mathLimits,type ExactComplexInput as Coordinate,type IdealSolution} from '@projective3d/contracts';
 import {constant,univariate,type Ring} from './ideal.ts';
-import {coefficient,type Polynomial as P} from './polynomial.ts';
+import {coefficient,PolynomialBudgetError,type Polynomial as P} from './polynomial.ts';
 import type {Pair} from './quadratic-values.ts';
 import {squareFree} from './research-interval.ts';
 import {compare,divide,encode,quadraticIntervals} from './roots.ts';
@@ -39,14 +39,14 @@ function promote(s:Coordinate):Coordinate{
 // fibre splits into two distinct points of the original local length.
 // Linear graph rows are isomorphisms. Compute these facts before the
 // optional complex lift so its budget cannot alter the certified counts.
-function triangular(r:Ring,source:P[]){
+function triangular(r:Ring,source:P[],allowBranching:boolean){
   if(source.length!==r.names.length||source.length>6)return;
   const axes=source.map(p=>{
     const used=new Set<number>();
     for(const t of p.values())t.powers.forEach((k,j)=>{if(k)used.add(j);});
     return [...used];
   });
-  const start=source.findIndex((p,k)=>axes[k].length===1&&[...p.values()].some(t=>t.powers[axes[k][0]]>6));
+  const start=source.findIndex((p,k)=>axes[k].length===1&&[...p.values()].some(t=>t.powers[axes[k][0]]>(allowBranching?2:6)));
   if(start<0)return;
   const axis=axes[start][0],known=new Set([axis]),linked=new Set([axis]);
   const indices=new Set(source.map((_,i)=>i));
@@ -93,14 +93,20 @@ function triangular(r:Ring,source:P[]){
     if(n===1)steps.push({axis:j,center:a});
     else{
       const center=r.scale(parts[1],divide([-1n,2n],leading)),square=r.sum(a,r.mul(center,center));
-      if(!square.size||!constant(square)&&!r.basis([...reduced,square]).some(p=>p.size&&constant(p)))return;
+      // An independently solved quotient already gives the support
+      // count. In that case handle ramification separately at each
+      // point instead of demanding a unit discriminant everywhere.
+      if(!allowBranching&&(!square.size||!constant(square)&&!r.basis([...reduced,square]).some(p=>p.size&&constant(p))))return;
       steps.push({axis:j,center,square});
     }
     reduced.push(source[index]);
   }
-  const basis=r.basis(source).map(p=>r.print(p));
-  const radicalBasis=f.length===sf.length?basis:r.basis(reduced).map(p=>r.print(p));
-  return {axis,base,polynomial,steps,count,degree:rank*(f.length-1),basis,radicalBasis};
+  // A late lift contributes coordinates only. Its caller keeps the
+  // certified basis. Recomputing it in lex order can turn a pair of
+  // quadratic fibres over degree 32 into a degree 128 polynomial.
+  const basis=allowBranching?[]:r.basis(source).map(p=>r.print(p));
+  const radicalBasis=allowBranching?undefined:f.length===sf.length?basis:r.basis(reduced).map(p=>r.print(p));
+  return {axis,base,polynomial,steps,count:allowBranching?undefined:count,degree:rank*(f.length-1),basis,radicalBasis};
 }
 
 function evaluator(r:Ring,f:Field,values:Coordinate[]){
@@ -167,7 +173,7 @@ function liftStep(r:Ring,values:Coordinate[],step:Step){
   let radical:Coordinate;
   if(b==='0'){
     const sign=f.realSign(d);
-    if(!sign)throw new Error('二次纤维支撑退化');
+    if(!sign)return [compact(f,center)];
     radical=sign>0n?'sqrt('+a+')':['0','sqrt('+f.encode(f.sub(f.read('0'),d))[0]+')'];
   }else{
     const magnitude=modulus(r,f,f.mul(d,f.conjugate(d)));
@@ -195,8 +201,12 @@ function extract(r:Ring,source:P[],solve:Solver,plan:NonNullable<ReturnType<type
     const {values,multiplicity,interval}=point;
     if(k<steps.length){
       const step=steps[k];
-      for(const x of liftStep(r,values,step)){
-        const next={...point,values:values.slice()};
+      const fibre=liftStep(r,values,step);
+      // A monic quadratic gives a free module of rank two over
+      // the local base. At a double root both lengths stay together.
+      const weight=step.square&&fibre.length===1?2:1;
+      for(const x of fibre){
+        const next={...point,multiplicity:multiplicity*weight,values:values.slice()};
         next.values[step.axis]=x;
         if(!nonreal&&!real(x))pending.push({point:next,step:k+1});
         else visit(next,k+1,nonreal);
@@ -229,23 +239,26 @@ function extract(r:Ring,source:P[],solve:Solver,plan:NonNullable<ReturnType<type
   try{
     for(const {point,step} of pending)visit(point,step,true);
     for(const p of main.complexRoots??[])seed(p.coordinates[0],p.multiplicity,['0','0'],true);
-    if(complexRoots.length+roots.length!==count||complexRoots.reduce((n,p)=>n+p.multiplicity,0)!==nonReal)
+    const supportDegree=complexRoots.length+roots.length;
+    if(count!==undefined&&supportDegree!==count||complexRoots.reduce((n,p)=>n+p.multiplicity,0)!==nonReal)
       throw new Error('二次纤维支撑个数或长度不符');
-    return {...result,complexRoots};
+    return {...result,supportDegree,complexRoots};
   }catch(error){
     if(!(error instanceof Error)||error.constructor!==Error)throw error;
     return {...result,nonRealReason:'非实根的二次纤维提升未完成, '+error.message};
   }
 }
 
-export function complexFibres(r:Ring,source:P[],solve:Solver){
+export function complexFibres(r:Ring,source:P[],solve:Solver,allowBranching=false){
   try{
-    return r.optional(100000,()=>{
-      const plan=triangular(r,source);
+    // After the quotient is certified, a late recovery can spend part
+    // of the coordinate reserve while leaving half for assembly.
+    return r.optional(allowBranching?mathLimits.requestBytes/128:100000,()=>{
+      const plan=triangular(r,source,allowBranching);
       if(plan)return extract(r,source,solve,plan);
     });
   }catch(error){
-    if(!(error instanceof Error)||error.constructor!==Error)throw error;
+    if(!(error instanceof PolynomialBudgetError)&&(!(error instanceof Error)||error.constructor!==Error))throw error;
     // An unavailable optional decomposition must not preclude the
     // existing primitive-element or quotient-based solver.
   }

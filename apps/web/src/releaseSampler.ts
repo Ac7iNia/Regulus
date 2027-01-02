@@ -71,7 +71,7 @@ export class ReleaseSampler{
       try{
         const {equation,...view}=job;
         const packet=equation?.frame?packWeightLift(equation):undefined;
-        const lift=packet?.denseWorld?packet:undefined;
+        const lift=packet?.denseWorld||packet?.spatialPower?packet:undefined;
         const key=lift?JSON.stringify(lift):equation?.terms.length>=256?JSON.stringify(equation):undefined;
         const reuse=key&&key===this.previous?.key?this.previous.id:undefined;
         this.previous=key&&key.length<=4_000_000?{id,key}:undefined;

@@ -1,6 +1,7 @@
 import {mathLimits} from '@projective3d/contracts';
 import {fraction,matrixSlotBytes,MatrixSnapshot,scalarStorage,type Rational} from '@projective3d/library';
 import {one,zero,type Scalar} from './scalar.ts';
+import {removeContent,shortRelations,wideEntries} from './matrixWide.ts';
 
 // Worksheet counterpart of math-kernel/src/matrix/integer.rs. Compute
 // minors in Z[i], converting back to Q(i) only for observable results.
@@ -10,8 +11,9 @@ const empty=(a:Gaussian)=>!a[0]&&!a[1];
 // Match Gaussian::bits, including exactly 512 and 1024 bits. Ordinary
 // worksheets still apply their lower cap when publishing each result.
 const medium=1n<<511n,large=1n<<1023n,limit=1n<<BigInt(mathLimits.matrixCoefficientBits),intermediate=limit**4n;
+class IntermediateLimit extends Error{}
 function bounded(x:bigint){
-  if(x<=-intermediate||x>=intermediate)throw new Error('矩阵中间系数超出精确计算预算');
+  if(x<=-intermediate||x>=intermediate)throw new IntermediateLimit('矩阵中间系数超出精确计算预算');
   return x;
 }
 function value(x:bigint,d:bigint):Rational{
@@ -63,13 +65,19 @@ function divide(x:Gaussian,by:Gaussian):Gaussian{
 }
 
 export function integerProduct(a:Scalar[][],b:Scalar[][],budget:number):Scalar[][]{
-  const right=b[0].map((_,j)=>clear(b.map(row=>row[j])));
-  const columns=b.map(row=>row.flatMap(([re,im],j)=>re[0]||im[0]?[j]:[]));
   const mul=multiplier(budget);
-  return a.map(row=>{
-    const left=clear(row);
+  let right,left;
+  try{
+    right=b[0].map((_,j)=>clear(b.map(row=>row[j])));
+    left=a.map(clear);
+  }catch(e){
+    if(!(e instanceof IntermediateLimit))throw e;
+    return a.map(row=>b[0].map((_,j)=>rationalDot(row,b,j,mul)));
+  }
+  const columns=b.map(row=>row.flatMap(([re,im],j)=>re[0]||im[0]?[j]:[]));
+  return left.map(row=>{
     const re=Array<bigint>(right.length).fill(0n),im=re.slice();
-    left.cells.forEach((x,k)=>{
+    row.cells.forEach((x,k)=>{
       if(empty(x))return;
       for(const j of columns[k]){
         const p=mul(x,right[j].cells[k]);
@@ -78,10 +86,29 @@ export function integerProduct(a:Scalar[][],b:Scalar[][],budget:number):Scalar[]
       }
     });
     return right.map(({denominator},j):Scalar=>{
-      const d=left.denominator*denominator;
+      const d=row.denominator*denominator;
       return [value(re[j],d),value(im[j],d)];
     });
   });
+}
+
+// A whole line can have an oversized LCM even though each term of its
+// dot product cancels exactly with the corresponding input coefficient.
+function rationalDot(row:Scalar[],b:Scalar[][],j:number,mul:ReturnType<typeof multiplier>):Scalar{
+  const accumulate=([x,d]:Rational,y:bigint,q:bigint):Rational=>{
+    const [n,e]=fraction(x*q+d*y,d*q);
+    return [bounded(n),bounded(e)];
+  };
+  let x=zero[0],y=zero[1];
+  row.forEach((z,k)=>{
+    if(!z[0][0]&&!z[1][0]||!b[k][j][0][0]&&!b[k][j][1][0])return;
+    const l=clear([z]),r=clear([b[k][j]]);
+    const [re,im]=mul(l.cells[0],r.cells[0]);
+    const q=l.denominator*r.denominator;
+    x=accumulate(x,re,q);
+    y=accumulate(y,im,q);
+  });
+  return [value(...x),value(...y)];
 }
 
 type SquarePart={n:number;rows:Gaussian[][]};
@@ -129,6 +156,25 @@ export function integerReduce(rows:Scalar[][],n:number,rankOnly:boolean,budget:n
     return lifted.cells;
   });
   const width=a[0].length,m=a.length;
+  const scales=extended&&!det&&wideEntries(a)?removeContent(a,n):undefined;
+  function restored(re:bigint,im:bigint,d:bigint,col:number,j:number):Scalar{
+    if(scales){
+      if(j<n){re*=scales[j];im*=scales[j];}
+      else d*=scales[j];
+      d*=scales[col];
+    }
+    return [value(re,d),value(im,d)];
+  }
+  if(scales&&wideEntries(a)&&2*m*n*width<budget){
+    const witness=shortRelations(a,n,rankOnly,mul,clear);
+    if(witness){
+      if(!rankOnly)for(let i=0;i<m;i++)for(let j=0;j<width;j++){
+        const [[x,u],[y,v]]=witness.result![i][j];
+        rows[i][j]=!x&&!y?zero:restored(x*v,y*u,u*v,witness.pivots[i],j);
+      }
+      return witness.pivots;
+    }
+  }
   const reuse=m>=8&&n>=8&&m*n<=matrixSlotBytes/16;
   const known=reuse?minors.get({n,rows:a}):undefined;
   let negative=false;
@@ -204,7 +250,7 @@ export function integerReduce(rows:Scalar[][],n:number,rankOnly:boolean,budget:n
     rows[i][col]=one;
     for(const j of targets)if(!empty(a[i][j])){
       const [re,im,d]=quotient(a[i][j],previous);
-      rows[i][j]=[value(re,d),value(im,d)];
+      rows[i][j]=restored(re,im,d,col,j);
     }
   });
   return pivots;

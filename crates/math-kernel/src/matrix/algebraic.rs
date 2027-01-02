@@ -260,8 +260,16 @@ pub(super) fn eliminate(
             }));
         }
     }
+    if matches!(mode, Mode::Inverse | Mode::Determinant) {
+        if let Some(result) = integer::selected::eliminate(input, mode, rhs, &mut work) {
+            return Some(result);
+        }
+    }
     if let Some(result) = relations(input, mode, rhs, &mut work) {
         return Some(result);
+    }
+    if matches!(mode, Mode::Reduce | Mode::Rank) {
+        return integer::selected::eliminate(input, mode, rhs, &mut work);
     }
     if mode == Mode::Determinant {
         return determinant(input, &mut work).map(Ok);

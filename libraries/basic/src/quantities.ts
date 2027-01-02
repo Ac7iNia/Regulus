@@ -1,6 +1,6 @@
 import type {GeometryValue,KernelPort,ScalarValue as Q} from '@projective3d/contracts';
 import {readBinary,type Expr} from './expressions.ts';
-import {ball,ballBinary,decimalBall,precisionLimit} from '@projective3d/library';
+import {ball,ballBinary,decimalBall,precisionLimit,scalarReplay} from '@projective3d/library';
 
 export class DomainError extends Error{}
 // Only a computed zero is eligible for an independent higher-precision
@@ -48,6 +48,23 @@ export function extendedConstant(v:Q,e=false){
 export function quantities(kernel:KernelPort,inputs:readonly GeometryValue[],allowDistanceRetry=false){
   let pool=cache.get(kernel);
   if(!pool){pool=new Map();cache.set(kernel,pool);}
+  // Request the selected real embedding, not its display approximation.
+  // A replay requests the full precision supported by the kernel. Exact
+  // pi and cosine identities are still decided by the quantity operators.
+  function sourceSlot(v:Q,wide:ReturnType<typeof scalarReplay>,bits=1024){
+    const source=v.piFactor??v.exact??v.angleCosine?.exact;
+    if(!source)throw new RangeError('高精度重算缺少精确来源');
+    const slot=source.length<=2049&&rational.test(source)?wide.literal(source):
+      wide.embedding(kernel.evaluate({protocolVersion:1,op:'real-interval',source,bits}),bits);
+    if(v.piFactor)return wide.binary('*',slot,wide.literal('pi'));
+    return v.exact===undefined?wide.unary('acos',slot):slot;
+  }
+  function enclosedConstant(v:Q){
+    const source=v.piFactor??v.exact;
+    if(source&&source.length<=1024&&rational.test(source))return extendedConstant(v);
+    const replay=scalarReplay();
+    return replay.value(sourceSlot(v,replay,192));
+  }
   function real(source:string):Real{
     const known=pool!.get(source);
     if(known)return known;
@@ -228,5 +245,5 @@ export function quantities(kernel:KernelPort,inputs:readonly GeometryValue[],all
     const scalar=binary('+',a,binary('*',increment,exact(String(tick))));
     return {scalar,slider:{ticks,lower:units[0]!,upper:units[1]!}};
   }
-  return {evalNode,distance,segmentLength,slider,binary,unary,power};
+  return {evalNode,distance,segmentLength,slider,binary,unary,power,enclosedConstant,sourceSlot};
 }

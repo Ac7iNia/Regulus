@@ -14,9 +14,9 @@ import {objectType,objectTypeLabel,type ObjectResults} from './objectTypes.ts';
 import {describeArguments,fieldDescription} from './commandArguments.ts';
 
 export type Completion={group:string;label:string;template:string;search:string;parameters?:readonly string[]};
-const groups={differential:'微分几何',symmetry:'对称',lineGeometry:'直线几何',sphereGeometry:sphereGeometryLabel,linear:'线性代数',command:'线性代数',numeric:'数值与符号',point:'点',line:'线',plane:'平面',sphere:'球',conic:'圆锥曲线',quadric:'二次曲面',cubic:'三次曲面',quartic:'四次曲面',circle:'圆',polyhedron:'四面体',polytopes:polytopesLabel,intersection:'求交',equation:'方程',projective:'射影',polarity:'配极',tetrahedron:'四面体',tetraTransform:'四面体',triangle:'三角形',twistedCubic:'扭三次曲线'};
+const groups={differential:'微分几何',symmetry:'对称',lineGeometry:'直线几何',sphereGeometry:sphereGeometryLabel,linear:'线性代数',command:'线性代数',numeric:'数值与符号',point:'点',line:'线',plane:'平面',sphere:'球',conic:'圆锥曲线',quadric:'二次曲面',cubic:'三次曲面',quartic:'四次曲面',circle:'圆',polyhedron:'四面体',polytopes:polytopesLabel,intersection:'求交',equation:'方程',projective:'射影',polarity:'配极',tetrahedron:'四面体',tetraTransform:'四面体',triangle:'三角形',spaceCurve:'空间曲线',ellipticQuartic:'椭圆四次曲线',twistedCubic:'扭三次曲线'};
 const examples:Record<ObjectKind,string>={
-  point:'ABCDEFGHIJ',line:'lmn',segment:'s',plane:'pqr',sphere:'ST',lieSphere:'LM',sphereFamily:'FG',quadric:'QR',circle:'cd',
+  point:'ABCDEFGHIJ',line:'lmn',segment:'s',plane:'pqr',sphere:'ST',lieSphere:'LM',quadricSystem:'NU',sphereFamily:'FG',quadric:'QR',circle:'cd',
   metric:'g',tensor:'T',movingFrame:'F',lineFamily:'FG',kleinQuadric:'K',projectiveMap:'HG',isoconjugation:'J',list:'L',curve:'g',surface:'fh',scalar:'fa',vector:'uv',matrix:'MN',pointSet:'R',triangle:'T',polygon:'P',tetrahedron:'T',pentahedron:'P'
 };
 const samples:Record<string,string[]>={
@@ -26,7 +26,7 @@ const samples:Record<string,string[]>={
 };
 type Names=Map<ObjectKind,string[]>;
 const curveAtInfinity=(t:ToolDescriptor)=>t.command==='CubicIdealPoint'||t.command==='Asymptote';
-type CurveExamples={direction?:string;conic?:string;absolute?:string;twistedCubic?:string;complex?:string};
+type CurveExamples={ellipticQuartic?:string;systems:Map<number,string>;netCurve?:string;direction?:string;conic?:string;absolute?:string;twistedCubic?:string;complex?:string};
 const expectsCubic=(t:ToolDescriptor)=>t.group==='twistedCubic'||t.id==='ConjugateCubic'||t.id==='AssociatedComplex'||t.command==='ComplexQuartic'&&t.inputs.at(-1)==='curve';
 const sphereCommands=new Set(tools.filter(t=>t.group==='sphereGeometry'||t.kind==='lieSphere'||t.kind==='sphereFamily'||t.inputs.includes('lieSphere')).map(t=>t.command));
 function argumentsFor(kinds:readonly ObjectKind[],names:Names,command=''){
@@ -47,6 +47,9 @@ function argumentsFor(kinds:readonly ObjectKind[],names:Names,command=''){
 const quarticCommands=new Set(tetraQuartics.map(t=>t.command));
 function commandGroup(t:ToolDescriptor){
   if(quarticCommands.has(t.command))return groups.quartic;
+  if(differentialCommands.has(t.command))return groups.differential;
+  if(t.id.startsWith('Quartic')&&t.inputs.some(k=>k==='curve'||k==='quadricSystem'))return groups.ellipticQuartic;
+  if(t.kind==='quadricSystem'||t.inputs[0]==='quadricSystem')return groups.quadric;
   if(t.projectiveRelation)return groups.projective;
   if(sphereCommands.has(t.command))return groups.sphereGeometry;
   if(/^(?:(?:Orthocentric|Isodynamic|Equifacial|Trirectangular|Regular)Tetrahedron|Steiner(?:Circumellipsoid|Inellipsoid)|DiagonalQuadricNet|PivotQuarticLines|PivotSectionCubic)$/.test(t.command))return groups.tetrahedron;
@@ -112,7 +115,12 @@ const commandRows=tools.filter(t=>{
   return {t,labels,branchLabels,params,label,symmetry,command,group:commandGroup(t),signature,
     defaults:samples[t.id]??t.defaults??Array<string>(t.scalars??0).fill('1')};
 });
-function template({t,command,defaults}:typeof commandRows[number],args:string[],definitions:readonly ConstructionDefinition[],names:Names,curves:CurveExamples){
+// Templates can only see this projection. Slider values and geometry payloads
+// stay out of it. Names is derived from the same ordered kind/name pairs.
+type ExampleObject=Pick<ConstructionDefinition,'id'|'kind'|'name'|'inputs'>&{
+  tool:{name:string};isogonalLine:boolean;inversion?:ObjectKind;
+};
+function template({t,command,defaults}:typeof commandRows[number],args:string[],definitions:readonly ExampleObject[],names:Names,curves:CurveExamples){
   if(sphericalAliases[t.id]&&t.inputs.length===3){
     const sphere=definitions.find(d=>d.kind==='sphere'&&d.name===args[0]);
     const points=definitions.filter(d=>d.inputs[0]===sphere?.id&&['SpherePoint','PointOnSphere','PointOnSphereChart'].includes(d.tool.name));
@@ -134,6 +142,13 @@ function template({t,command,defaults}:typeof commandRows[number],args:string[],
   }
   if((expectsCubic(t)||t.id==='Tangent'||t.id==='OsculatingPlane')&&t.inputs[0]==='curve')args[0]=curves.twistedCubic??args[0];
   if(t.inputs[0]==='curve'&&curveAtInfinity(t)&&curves.direction)args[0]=curves.direction;
+  if(t.inputs[0]==='curve'&&/^(Quartic|QuadricPencil|QuadricNet|RulingMapCurve)/.test(t.id))args[0]=curves.ellipticQuartic??'K';
+  if(t.id==='NetBitangents')args[0]=curves.netCurve??'D';
+  if(t.id==='TwistedSecant')args[0]=curves.twistedCubic??'g';
+  if(t.inputs[0]==='quadricSystem'){
+    const n=t.command==='QuadricMember'?t.scalars!:['NetCayleyOctad','NetDiscriminant','OctadBitangent'].includes(t.id)?3:2;
+    args[0]=curves.systems.get(n)??(n===2?'S':n===3?'N':'U');
+  }
   if(t.command==='ComplexQuartic'&&t.inputs.at(-1)==='curve'&&curves.twistedCubic)args[args.length-1]=curves.twistedCubic;
   if(t.command==='ComplexQuartic'&&t.inputs.at(-1)==='lineFamily'&&curves.complex)args[args.length-1]=curves.complex;
   if(t.group==='tetraTransform'&&/^(Isoconjug|Pivot|ComplexQuartic)/.test(t.command)){
@@ -173,11 +188,88 @@ function commandName(text:string){
 export function commandEntry(group:string,label:string,template:string,alias='',parameters?:readonly string[]):Completion{
   return {group,label,template,parameters,search:commandName(template)+' '+alias+' '+label};
 }
-export function commandCatalog(source:readonly ConstructionDefinition[],imports:readonly LibraryImport[],personal:readonly PersonalChoice[],frameId?:string,notation?:ViewOptions['frameNotation'],results?:ObjectResults){
+type Examples={definitions:ExampleObject[];curves:CurveExamples;correlation?:string;target:string;driver:string};
+type TemplateCache={last?:{key:string;rows:readonly Completion[]}};
+function templateRows(examples:Examples,names:Names,cache?:TemplateCache){
+  // Only plain records, primitive fields and fresh arrays cross this boundary.
+  // Use their complete representation, never a hash or mutable input identity.
+  const key=cache&&JSON.stringify(examples);
+  if(cache?.last&&cache.last.key===key)return cache.last.rows;
+  const {definitions,curves,correlation,target,driver}=examples;
+  const rows:Completion[]=[];
+  const add=(...args:Parameters<typeof commandEntry>)=>{
+    const row=commandEntry(...args);
+    if(cache){
+      if(row.parameters)row.parameters=Object.freeze([...row.parameters]);
+      Object.freeze(row);
+    }
+    rows.push(row);
+  };
+  const argumentsByType=new Map<string,string[]>();
+  for(const row of commandRows){
+    const {t,labels,branchLabels,params,label,symmetry,group,signature}=row;
+    // ContactLine needs a rank-three quadric. An ordinary sphere has rank four.
+    if(t.id==='ContactLineSphere'||t.id==='PrincipalDirectionSphere')continue;
+    if(t.command==='Locus'){
+      if(t.id!=='Locus')continue;
+      add(groups.equation,'轨迹','Locus('+target+')','',['点']);
+      add(groups.equation,'轨迹 (指定驱动对象)','Locus('+target+','+driver+')','',['点','上游附着点或滑动条']);
+      continue;
+    }
+    if(t.id.startsWith('InversionAs')){
+      if(t.kind==='line'){
+        const current=definitions.find(o=>o.isogonalLine);
+        if(current){
+          const label=current.tool.name.startsWith('Isoconjugate')?'等度共轭':'等角共轭';
+          add(groups.line,'提取'+label+'像的直线','Line('+current.name+')',label,['曲线']);
+        }
+      }
+      const candidate=definitions.find(o=>o.inversion===t.kind)??definitions.find(o=>o.kind===t.inputs[0]&&o.tool.name.startsWith('Invert'));
+      add(group,t.label,t.command+'('+(candidate?.name??'I')+')','反演',['反演像']);
+      continue;
+    }
+    let inputs=argumentsByType.get(signature);
+    if(!inputs){
+      inputs=argumentsFor(t.inputs,names,t.command);
+      argumentsByType.set(signature,inputs);
+    }
+    const args=inputs.slice();
+    if(t.id==='ComposeMaps'&&names.get('projectiveMap')?.length===1)args[1]=args[0];
+    if(t.id==='ComposeMapCorrelation'||t.id==='ComposeCorrelationMap')args[t.inputs.indexOf('matrix')]=correlation??'K';
+    const text=template(row,args,definitions,names,curves);
+    if(symmetry){
+      add(groups.symmetry,t.label,text,t.command,labels);
+      continue;
+    }
+    if(branchLabels){
+      const args=[...inputs,...t.defaults?.slice(0,-1)??[]];
+      add(group,t.id==='PerpendicularLineTetrahedron'?'四面体四个面的垂线':'全部'+t.label,t.command+'('+args.join(',')+')',t.command,branchLabels);
+    }
+    if(t.command==='TrianglePoint'||t.command==='TriangleLine'){
+      const op=t.command.slice(8);
+      add(op==='Point'?groups.point:groups.line,'三角形'+t.label,text.replace(/^Triangle/,''),op,labels);
+    }
+    const lineCommand=lineGeometryAliases[t.id];
+    if(lineCommand)add(groups.lineGeometry,t.label,text.replace(t.command,lineCommand),t.command,labels);
+    if(sphericalAliases[t.id])add(groups.sphere,t.label,text.replace(t.command,sphericalAliases[t.id]),t.command,labels);
+    add(group,label,text,t.command===t.id?'':t.command,labels);
+    if(t.command==='ProjectiveMap'&&!t.projectiveRelation||['SemilinearMap','Correlation','ConjugateCorrelation','HermitianPolarity'].includes(t.id))
+      add('射影','世界标架的'+t.label,'World'+text,'',params);
+  }
+  if(cache&&key!==undefined)cache.last={key,rows};
+  return rows;
+}
+// The drawing owns at most one built-in fragment. Always create a new
+// public list with its own host bindings, dynamic entries and lookup index.
+export function createCommandCatalog(){
+  return buildCatalog.bind(null,{});
+}
+export const commandCatalog=buildCatalog.bind(null,undefined);
+function buildCatalog(cache:TemplateCache|undefined,source:readonly ConstructionDefinition[],imports:readonly LibraryImport[],personal:readonly PersonalChoice[],frameId?:string,notation?:ViewOptions['frameNotation'],results?:ObjectResults){
   const definitions=source.filter(d=>!d.internal&&d.name.trim());
   const list:Completion[]=[];
   const names:Names=new Map();
-  const curves:CurveExamples={};
+  const curves:CurveExamples={systems:new Map()};
   const relations=new Map<NonNullable<ReturnType<typeof relationKind>>,ConstructionDefinition>();
   for(const d of definitions){
     const group=names.get(d.kind)??[];
@@ -189,9 +281,16 @@ export function commandCatalog(source:readonly ConstructionDefinition[],imports:
       if(result?.status==='valid'?['complex','special'].includes(result.value.lineFamily?.type??''):
         /^(Bary)?(LineComplex|SpecialComplex|AssociatedComplex|ComplexMatrix|ComplexThrough)$/.test(d.tool.name))curves.complex??=d.name;
     }
+    if(d.kind==='quadricSystem'){
+      const r=results?.get(d.id);
+      const n=r?.status==='valid'?r.value.quadricSystem?.basis.length:undefined;
+      if(n&&!curves.systems.has(n))curves.systems.set(n,d.name);
+    }
     if(d.kind==='curve'){
       const result=results?.get(d.id),type=objectType(d,result);
       if(type==='twistedCubic')curves.twistedCubic??=d.name;
+      if(type==='ellipticQuartic')curves.ellipticQuartic??=d.name;
+      if(result?.status==='valid'&&result.value.discriminantNet)curves.netCurve??=d.name;
       if(['conic','twistedCubic','ellipticQuartic','circle'].includes(type)&&d.tool.name!=='AbsoluteConic')curves.direction??=d.name;
       if(type==='conic'){
         const absolute=d.tool.name==='AbsoluteConic'||result?.status==='valid'&&result.value.absolute==='conic';
@@ -229,66 +328,21 @@ export function commandCatalog(source:readonly ConstructionDefinition[],imports:
     add(group,kind==='biform'?'反向对应':label+'求逆','Inverse('+d.name+')','',[label]);
     if(kind!=='ruling'&&source===target)add(group,'复合'+label,'Compose('+d.name+','+d.name+')','',['后作用的'+label,'先作用的'+label]);
   }
-  const argumentsByType=new Map<string,string[]>();
-  for(const row of enabled?commandRows:[]){
-    const {t,labels,branchLabels,params,label,symmetry,group,signature}=row;
-    // ContactLine needs a rank-three quadric. An ordinary sphere has rank four.
-    if(t.id==='ContactLineSphere'||t.id==='PrincipalDirectionSphere')continue;
-    if(t.command==='Locus'){
-      if(t.id!=='Locus')continue;
-      const point=definitions.findLast(d=>d.kind==='point'&&d.inputs.length>0);
-      const drivers=point?locusDrivers(point,definitions):[];
-      const target=drivers.length?point!.name:'P';
-      add(groups.equation,'轨迹','Locus('+target+')','',['点']);
-      add(groups.equation,'轨迹 (指定驱动对象)','Locus('+target+','+(drivers[0]?.name??'t')+')','',['点','上游附着点或滑动条']);
-      continue;
-    }
-    if(t.id.startsWith('InversionAs')){
-      if(t.kind==='line'){
-        const current=definitions.find(o=>{
-          const r=results?.get(o.id);
-          return r?.status==='valid'&&r.value.isogonalCurve?.degree===1;
-        });
-        if(current){
-          const label=current.tool.name.startsWith('Isoconjugate')?'等度共轭':'等角共轭';
-          add(groups.line,'提取'+label+'像的直线','Line('+current.name+')',label,['曲线']);
-        }
-      }
-      const candidate=definitions.find(o=>{
-        const r=results?.get(o.id);
-        return r?.status==='valid'&&r.value.inversionCarrier?.kind===t.kind;
-      })??definitions.find(o=>o.kind===t.inputs[0]&&o.tool.name.startsWith('Invert'));
-      add(group,t.label,t.command+'('+(candidate?.name??'I')+')','反演',['反演像']);
-      continue;
-    }
-    let inputs=argumentsByType.get(signature);
-    if(!inputs){
-      inputs=argumentsFor(t.inputs,names,t.command);
-      argumentsByType.set(signature,inputs);
-    }
-    const args=inputs.slice();
-    if(t.id==='ComposeMaps'&&names.get('projectiveMap')?.length===1)args[1]=args[0];
-    if(t.id==='ComposeMapCorrelation'||t.id==='ComposeCorrelationMap')args[t.inputs.indexOf('matrix')]=relations.get('correlation')?.name??'K';
-    const text=template(row,args,definitions,names,curves);
-    if(symmetry){
-      add(groups.symmetry,t.label,text,t.command,labels);
-      continue;
-    }
-    if(branchLabels){
-      const args=[...inputs,...t.defaults?.slice(0,-1)??[]];
-      add(group,t.id==='PerpendicularLineTetrahedron'?'四面体四个面的垂线':'全部'+t.label,t.command+'('+args.join(',')+')',t.command,branchLabels);
-    }
-    if(t.command==='TrianglePoint'||t.command==='TriangleLine'){
-      const op=t.command.slice(8);
-      add(op==='Point'?groups.point:groups.line,'三角形'+t.label,text.replace(/^Triangle/,''),op,labels);
-    }
-    const lineCommand=lineGeometryAliases[t.id];
-    if(lineCommand)add(groups.lineGeometry,t.label,text.replace(t.command,lineCommand),t.command,labels);
-    if(sphericalAliases[t.id])add(groups.sphere,t.label,text.replace(t.command,sphericalAliases[t.id]),t.command,labels);
-    add(group,label,text,t.command===t.id?'':t.command,labels);
-    if(t.command==='ProjectiveMap'&&!t.projectiveRelation||['SemilinearMap','Correlation','ConjugateCorrelation','HermitianPolarity'].includes(t.id))
-      add('射影','世界标架的'+t.label,'World'+text,'',params);
-  }
+  if(enabled){
+    const point=definitions.findLast(d=>d.kind==='point'&&d.inputs.length>0);
+    const driver=point&&locusDrivers(point,definitions)[0];
+    const examples:Examples={
+      definitions:Array.from(definitions,d=>{
+        const r=results?.get(d.id),value=r?.status==='valid'?r.value:undefined;
+        return {id:d.id,kind:d.kind,name:d.name,tool:{name:d.tool.name},inputs:[...d.inputs],
+          isogonalLine:value?.isogonalCurve?.degree===1,inversion:value?.inversionCarrier?.kind};
+      }),
+      curves,correlation:relations.get('correlation')?.name,target:driver?point!.name:'P',driver:driver?.name??'t'
+    };
+    const rows=templateRows(examples,names,cache);
+    if(cache)templateBlocks.set(list,{start:list.length,rows});
+    list.push(...rows);
+  }else if(cache)cache.last=undefined;
   if(enabled){
     add('射影','构造的对偶','Dual('+(names.get('line')?.[0]??'l')+','+(names.get('quadric')?.[0]??'Q')+')','',['构造','配极对象']);
     add('求交','全部交点','Intersections(l,S)','',['直线','球']);
@@ -423,12 +477,22 @@ function chainedCompletions(list:readonly Completion[],prefix:string,existing:Co
 }
 type Candidate={entry:Completion;name:string;lower:string;words:string[]};
 type Lookup={initials:Map<string,Candidate[]>;calls:Map<string,Completion[]>;commands:Candidate[]};
-// The view replaces the whole catalog when objects, results or imports
-// change. Index only on first use, never store typed prefixes or old lists.
-const lookups=new WeakMap<readonly Completion[],Lookup>();
-function lookup(list:readonly Completion[]){
+// A relation can precede the built-ins, and personal aliases and objects
+// follow them. Keep that order in every lookup. Only the immutable middle
+// block shares its index. Reordered lists fall back to their own index.
+const templateBlocks=new WeakMap<readonly Completion[],{start:number;rows:readonly Completion[]}>();
+const lookups=new WeakMap<readonly Completion[],Lookup[]>();
+function lookup(list:readonly Completion[]):Lookup[]{
   const known=lookups.get(list);
   if(known)return known;
+  const block=templateBlocks.get(list);
+  const parts=block&&block.rows.every((item,i)=>list[block.start+i]===item)?
+    [indexEntries(list.slice(0,block.start)),...lookup(block.rows),indexEntries(list.slice(block.start+block.rows.length))]:
+    [indexEntries(list)];
+  lookups.set(list,parts);
+  return parts;
+}
+function indexEntries(list:readonly Completion[]):Lookup{
   const initials=new Map<string,Candidate[]>(),calls=new Map<string,Completion[]>(),commands:Candidate[]=[];
   for(const entry of list){
     const name=commandName(entry.template),lower=name.toLowerCase();
@@ -448,12 +512,11 @@ function lookup(list:readonly Completion[]){
     if(overloads)overloads.push(entry);
     else calls.set(command,[entry]);
   }
-  const value={initials,calls,commands};
-  lookups.set(list,value);
-  return value;
+  return {initials,calls,commands};
 }
 export function overloadsFor(list:readonly Completion[],command:string):readonly Completion[]{
-  return lookup(list).calls.get(command.toLowerCase())??[];
+  const parts=lookup(list),key=command.toLowerCase();
+  return parts.length===1?parts[0].calls.get(key)??[]:parts.flatMap(index=>index.calls.get(key)??[]);
 }
 export function completions(list:readonly Completion[],prefix:string,distinctCalls=false){
   if(!prefix)return [];
@@ -467,7 +530,7 @@ export function completions(list:readonly Completion[],prefix:string,distinctCal
   const key=prefix.toLowerCase();
   const groups:Completion[][]=[[],[],[],[]];
   const seen=distinctCalls?new Set<string>():undefined;
-  for(const {entry,name,lower,words} of lookup(list).initials.get(key[0])??[]){
+  for(const index of lookup(list))for(const {entry,name,lower,words} of index.initials.get(key[0])??[]){
     if(!words.some(n=>n.startsWith(key)))continue;
     if(seen&&entry.template.endsWith(')')){
       if(seen.has(name))continue;
@@ -496,7 +559,7 @@ export function searchCommands(catalog:readonly Completion[],query:string,menu=f
   if(menu&&(key.length<2||matches.length>=32||key.includes('.')))return matches;
   const seen=new Set(matches.map(c=>menu?commandName(c.template):c.template));
   const parts:Completion[]=[],abbreviations:Completion[]=[];
-  for(const {entry,name,words} of lookup(catalog).commands){
+  for(const index of lookup(catalog))for(const {entry,name,words} of index.commands){
     const id=menu?name:entry.template;
     if(seen.has(id))continue;
     if(words.some(word=>word.includes(key)))parts.push(entry);

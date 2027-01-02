@@ -1,3 +1,4 @@
+import {keepGeneratedSelection} from './dragSelection';
 import {useContext,useLayoutEffect,useMemo,useState,type ReactNode} from 'react';
 import {variableSphereTool} from './sphereToolInputs';
 import {ToolPickContext} from './ToolWindow';
@@ -60,6 +61,7 @@ export function SphereSpace(props:Props){
   const active=placing?'@place':tool.active;
   const picks=useMemo(()=>[...tool.picked,...tool.references],[tool.draft,tool.picked.join('/'),tool.references]);
   const {host,viewport,status}=useSphereViewport({...props,snapshot,drag,picks,snap,error:report,
+    preserveSelectionOnDrag:id=>mode==='point'&&keepGeneratedSelection(state.definitions,selected,id),
     active:!!active&&!tool.parameterTool,pointer,leave:clearPreview,pick:tool.toggleReference,
     acceptsHit:placing?()=>false:(id,alt)=>picker?.active?picker.accepts(id):tool.acceptsHit(id,alt)});
   function clearPreview(){viewport.current?.setPreview(null);}

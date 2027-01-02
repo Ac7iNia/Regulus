@@ -144,12 +144,20 @@ export function rootTest(p:Poly){
 }
 // Sturm-Tarski: on a single-root bracket the variation difference of
 // (f, f' q mod f) is exactly the sign of q, even for a very close zero.
-export function selectedSign(f:Poly,[lo,hi]:Interval,q:Poly){
+export function selectedSigns(f:Poly,q:Poly){
   const p=primitive(f);
   const r=primitiveRemainder(extensionProduct(derivative(p),primitive(q)),p);
-  if(!r.length)return 0n;
-  const seq=signedRemainders(p,r);
-  return BigInt(variations(seq,lo)-variations(seq,hi));
+  const seq=r.length?signedRemainders(p,r):[];
+  return ([lo,hi]:Interval)=>{
+    if(!compare(lo,hi)){
+      const a=valueAt(q,lo)[0];
+      return a<0n?-1n:a>0n?1n:0n;
+    }
+    return BigInt(variations(seq,lo)-variations(seq,hi));
+  };
+}
+export function selectedSign(f:Poly,interval:Interval,q:Poly){
+  return selectedSigns(f,q)(interval);
 }
 export const extendedPrefix='extended;';
 export const certificateParts=(s:string)=>s.slice(4,-1).replace(/^extended;/,'').split(';');
@@ -164,8 +172,39 @@ function rootRadius(f:Poly){
   }
   return 1n<<BigInt(exponent);
 }
+// t -> (a+c*t)/(b+d*t) sends (0,+infinity) bijectively to (a/b,c/d).
+// One sign change of (b+d*t)^n f((a+c*t)/(b+d*t)) therefore proves
+// exactly one root in the open interval, counted with multiplicity.
+// The modular gcd is still needed to exclude repeated roots elsewhere.
+function singleVariation(f:Poly,[a,b]:Q,[c,d]:Q){
+  const n=f.length-1;
+  if(n<24||b<=0n||d<=0n||f.filter(([x])=>x).length<4)return false;
+  const bits=(v:bigint)=>absolute(v).toString(2).length;
+  // Each transformed term expands into at most 2^n products. Bound
+  // the row height and the total bit work before forming any power.
+  const width=Math.max(...f.map(([x])=>bits(x)))+n*(1+Math.max(...[a,b,c,d].map(bits)))+9;
+  if(width>65536||width*n*n>2**30||!coprimeImage(f,derivative(f)))return false;
+  const step=(p:bigint[],u:bigint,v:bigint)=>{
+    p.push(p.at(-1)!*v);
+    for(let j=p.length-2;j>0;j--)p[j]=p[j]*u+p[j-1]*v;
+    p[0]*=u;
+  };
+  const row=[f[n][0]],power=[1n];
+  for(let i=n-1;i>=0;i--){
+    step(power,b,d);step(row,a,c);
+    if(f[i][0])for(let j=0;j<row.length;j++)row[j]+=f[i][0]*power[j];
+  }
+  if(!row[0]||!row[n])return false;
+  let prev=row[0],changes=0;
+  for(const x of row)if(x){
+    if((prev<0n)!==(x<0n)&&++changes>1)return false;
+    prev=x;
+  }
+  return changes===1;
+}
+
 // Verify just the claimed open interval. Refinement needs only the sign
-// of the original polynomial once Sturm has certified one simple root.
+// of the original polynomial once we have certified one simple root.
 export function selectedInterval(p:Poly,lo:Q,hi:Q):Interval{
   if(p.length<2||p.length>mathLimits.extendedIsolatedDegreeLimit+1||compare(lo,hi)>=0n)
     throw new Error('代数根隔离区间或次数无效');
@@ -177,15 +216,20 @@ export function selectedInterval(p:Poly,lo:Q,hi:Q):Interval{
     denominator=denominator/gcd(denominator,d)*d;
     if(denominator>=1n<<8192n)throw new Error('代数根公分母超出位长预算');
   }
-  const seq=sturm(p),f=seq[0];
+  const f=primitive(p);
   if(-lo[0]>lo[1]<<128n||hi[0]>hi[1]<<128n){
     const radius=rootRadius(f);
     if(-lo[0]>radius*lo[1])lo=[-radius,1n];
     if(hi[0]>radius*hi[1])hi=[radius,1n];
   }
   const left=sign(f,lo);
-  if(compare(lo,hi)>=0n||seq.at(-1)?.length!==1||!left||!sign(f,hi)||variations(seq,lo)-variations(seq,hi)!==1)
+  if(compare(lo,hi)>=0n||!left||!sign(f,hi))
     throw new Error('代数根证书必须无重根且开区间内有一个实根');
+  if(!singleVariation(f,lo,hi)){
+    const seq=signedRemainders(f,primitive(derivative(p)));
+    if(seq.at(-1)?.length!==1||variations(seq,lo)-variations(seq,hi)!==1)
+      throw new Error('代数根证书必须无重根且开区间内有一个实根');
+  }
   while(compare(difference(hi,lo),[1n,1n<<48n])>0n){
     const mid=midpoint(lo,hi),s=sign(f,mid);
     if(!s)return [mid,mid];

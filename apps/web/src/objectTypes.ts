@@ -25,6 +25,7 @@ const byDegree=(kind:Series)=>degrees[kind].map(n=>(kind+n) as DegreeType);
 export const objectTypeNames=Object.assign({},kindNames,degreeNames,{
   ...conicTypes,
   liePoint:'点球',liePlane:'定向平面',lieInfinity:'Möbius 无穷远点',dupinCyclide:'Dupin 环面',
+  quadricPencil:'二次曲面束',quadricNet:'二次曲面网',quadricWeb:'二次曲面三维系',
   spherePencil:'接触球束',sphereSeries:'线性球列',sphereCongruence:'线性球汇',sphereComplex:'线性球丛',
   specialSphereComplex:'特殊线性球丛',finiteSpheres:'有限球族',emptySpheres:'空球族',allSpheres:'全体定向球',
   generalComplex:'一般线性线丛',specialComplex:'特殊线性线丛',quadraticComplex:'二次线丛',
@@ -41,6 +42,7 @@ const before:Partial<Record<ObjectKind,ObjectType[]>>={
     'lineStar','lineField','linePencil','regulus','lineSeries','lineSolutions','emptyLines'],plane:['ray'],
   curve:['conic',...Object.keys(conicTypes) as (keyof typeof conicTypes)[],'twistedCubic','planeCubic','ellipticQuartic',...byDegree('curve'),...byDegree('planeCurve')],
   lieSphere:['liePoint','liePlane','lieInfinity'],
+  quadricSystem:['quadricPencil','quadricNet','quadricWeb'],
   sphereFamily:['spherePencil','sphereSeries','sphereCongruence','sphereComplex','specialSphereComplex','finiteSpheres','emptySpheres','allSpheres'],
   surface:['dupinCyclide','cubicSurface',...byDegree('surface')],
   sphere:['imaginarySphere'],
@@ -78,10 +80,15 @@ export function sphereFamilyType(f:SphereFamilyData){
 export function objectType(d:Definition,result?:Result,detail:'basic'|'degree'='basic'):ObjectType{
   const {kind,tool}=d;
   const v=result?.status==='valid'?result.value:undefined;
+  if(v?.reducedQuarticLocus)return v.kind;
   if(kind==='surface'&&tool?.package==='projective3d.basic'&&(tool.name==='DupinCyclide'||tool.name==='DupinFamily'))return 'dupinCyclide';
   if(kind==='lieSphere'&&v?.lieSphere){
     const [,,,w,,r]=v.lieSphere;
     return w===0?(r===0?'lieInfinity':'liePlane'):(r===0?'liePoint':'lieSphere');
+  }
+  if(kind==='quadricSystem'){
+    const n=v?.quadricSystem?.projectiveDimension;
+    return n===1?'quadricPencil':n===2?'quadricNet':n===3?'quadricWeb':'quadricSystem';
   }
   if(kind==='sphereFamily'&&v?.sphereFamily)return sphereFamilyType(v.sphereFamily);
   const imaginary=(result?.status==='valid'&&result.displayReason==='non-real')||!!(v?.quadratic&&quadricGlyphType(v.quadratic)==='imaginaryQuadric');

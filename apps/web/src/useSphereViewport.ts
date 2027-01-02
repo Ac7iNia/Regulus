@@ -18,6 +18,7 @@ type Props=LabelActions&{
   scene:WorkspaceScene;snapshot:DisplaySnapshot;settings:NonNullable<SavedViews['sphereSpace']>;
   sphereView:ViewOptions;dark?:boolean;power?:PowerPreference;disabled:boolean;previewStyle:boolean;
   selected:string|null;selection:readonly string[];locked:ReadonlySet<string>;focus:number;
+  preserveSelectionOnDrag?(id:string):boolean;
   select(id:string|null):void;labelMove?:LabelMove;hoverTargets?:HoverTargets;
   chooseCandidates?:ViewportInteraction['chooseCandidates'];acceptsHit?:ViewportInteraction['acceptsHit'];
   active?:boolean;pointer?(sample:ConstructionSample,click:boolean,alt?:boolean):void;
@@ -64,6 +65,7 @@ export function useSphereViewport(props:Props){
     const view=createViewport(host.current!,data,next=>{if(live)setStatus(next);},{
       mode,labelContent,axisName:i=>(current().settings.mode==='contact'?['u','v','r']:['x','y','z'])[i],
       get onHoverTarget(){return current().hoverTargets?badge:undefined;},cameraChanged:()=>badge(null),
+      preserveSelectionOnDrag:id=>!!current().preserveSelectionOnDrag?.(id),
       select:id=>current().select(id),multiple:()=>!!current().multiple,
       extendSelection:id=>current().extend?.(id),toggleReference:id=>current().pick?.(id),
       locked:id=>current().disabled||current().locked.has(id)||!current().labelMove,

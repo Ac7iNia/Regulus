@@ -4,6 +4,7 @@ import type {Polynomial as P,Rational as Q} from './polynomial.ts';
 import {realFibre,type Condition,type FibreTest,type Sign} from './rank-query.ts';
 import {centreDecision} from './rank-centre.ts';
 import {rankForms} from './rank-forms.ts';
+import {realWitness} from './rank-witness.ts';
 
 // Pseudo-remainders can contain large rational coefficients well before
 // the monomial limit. Charge their height before costly products or sums.
@@ -114,6 +115,68 @@ function finalAxis(r:Ring,atoms:Conditions,axis:number){
   return false;
 }
 
+// Conjunctions with disjoint variable supports can be decided separately.
+// One open group is a disjunction and must stay together, even if each
+// of its individual alternatives mentions a different set of variables.
+function components(closed:P[],open:P[][],r:Ring){
+  type Part={closed:P[];open:P[][]};
+  const parent=r.names.map((_,i)=>i);
+  function root(i:number):number{
+    while(parent[i]!==i)i=parent[i];
+    return i;
+  }
+  function link(group:P[]){
+    let first=-1;
+    for(const p of group){
+      r.spend(1+p.size);
+      for(const {powers} of p.values())for(let j=0;j<powers.length;j++)if(powers[j]){
+        if(first<0)first=j;
+        else parent[root(j)]=root(first);
+      }
+    }
+    return first;
+  }
+  const equations=closed.map(p=>link([p])),groups=open.map(link);
+  const parts=new Map<number,Part>();
+  function part(axis:number){
+    const id=axis<0?-1:root(axis);
+    if(!parts.has(id))parts.set(id,{closed:[],open:[]});
+    return parts.get(id)!;
+  }
+  equations.forEach((v,i)=>part(v).closed.push(closed[i]));
+  groups.forEach((v,i)=>part(v).open.push(open[i]));
+  return [...parts.values()];
+}
+
+// First factor the common monomial of each zero/nonzero test. Its zero
+// set depends only on the support, so retain one copy of each factor.
+// In one coordinate let d be the gcd of all the remaining exponents.
+// The real image of x^d equals that of y for d odd, y^2 for d even.
+// This transformation preserves each vanishing condition simultaneously.
+function powerImage(r:Ring,closed:P[],open:P[][]){
+  const gcd=(a:number,b:number)=>{while(b)[a,b]=[b,a%b];return a;};
+  const degrees=r.names.map(()=>0);
+  const factors=new Map<P,number[]>();
+  for(const p of [...closed,...open.flat()]){
+    const low=r.names.map(()=>Infinity);
+    for(const {powers} of p.values())for(let j=0;j<powers.length;j++)low[j]=Math.min(low[j],powers[j]);
+    factors.set(p,low);
+    for(const {powers} of p.values())for(let j=0;j<powers.length;j++)
+      degrees[j]=gcd(degrees[j],powers[j]-low[j]);
+  }
+  const divisors=degrees.map(d=>!d?1:d%2?d:d/2);
+  if(divisors.every(d=>d===1))return {closed,open};
+  function reduce(p:P){
+    const out:P=new Map(),low=factors.get(p)!;
+    for(const term of p.values()){
+      const powers=term.powers.map((k,i)=>(k-low[i])/divisors[i]+Number(low[i]>0));
+      out.set(powers.join(),{powers,value:term.value});
+    }
+    return out;
+  }
+  return {closed:closed.map(reduce),open:open.map(g=>g.map(reduce))};
+}
+
 // Exact existential elimination over the reals. A complete path records
 // the signs needed by the univariate decision at one parameter fibre.
 // The same computation holds on the WHOLE locus with those signs. Solve
@@ -199,7 +262,7 @@ export function rankDecision(count:number,rows?:object){
       return direct(basis,narrowed);
     });
   }
-  return (closed:P[],open:P[][]):boolean=>{
+  function connected(closed:P[],open:P[][]):boolean{
     // A disjunction of nonzero minors is also a union of principal
     // opens. On g != 0, every exact quotient f/g has the same zero
     // test as f. Split only when this actually shrinks an equation.
@@ -221,5 +284,15 @@ export function rankDecision(count:number,rows?:object){
       if(split)return false;
     }
     return decide(closed,open);
-  };
+  }
+  return (closed:P[],open:P[][])=>components(closed,open,ring).every(part=>{
+    const reduced=powerImage(ring,part.closed,part.open);
+    // A low-degree fibre may now isolate algebraic roots that were
+    // unaffordable before compression. Use only the existence proof.
+    // Coordinates in this image are not source parameter values.
+    if(reduced.closed!==part.closed)try{
+      if(realWitness(reduced.closed,reduced.open,count))return true;
+    }catch{/* A failed section has no bearing on the remaining fibres. */}
+    return connected(reduced.closed,reduced.open);
+  });
 }

@@ -1,10 +1,14 @@
-import type {DisplayVector3,Equation,SampledMap} from '@projective3d/contracts';
+import type {DisplayVector3,Equation,PlaneSection,SampledMap} from '@projective3d/contracts';
 import {boxRadius,displayPosition} from './affine-trace.ts';
+import {planeProjection,worldEquation} from './common-surface.ts';
+import {ellipsoidCap} from './ellipsoid-cap.ts';
 import {thinEllipsoid} from './ellipsoid-preview.ts';
+import {checkEllipsoidMesh} from './ellipsoid-precision.ts';
 import {equationMemo} from './equation-revision.ts';
 import {isAlgebraicEquation} from './equations.ts';
 import {localPowerPreview} from './local-power-chart.ts';
 import {localPowerForm,type PowerForm} from './local-power-form.ts';
+import {obliqueShells} from './oblique-shells.ts';
 import {coefficient,numeric,plus,times,type Rational as Q} from './polynomial.ts';
 import {offsetShells} from './offset-power-shells.ts';
 import {perturbedPowerPreview} from './power-perturbation.ts';
@@ -12,7 +16,7 @@ import type {Projection} from './power-preview.ts';
 import {centralQuadric,ellipsoidChart,type CentralQuadric} from './quadric-chart.ts';
 import {compare,difference,divide,encode,negate,zero} from './roots.ts';
 import {surfaceProduct} from './surface-product.ts';
-import {highComposition,layerLevels} from './surface-support.ts';
+import {highComposition,layerLevels,surfaceSupport} from './surface-support.ts';
 
 type Section={projection:Projection;plane:Equation};
 const certified={status:'verified' as const,unresolved:0};
@@ -50,7 +54,10 @@ function quadric(q:CentralQuadric,radius:number,n:number,orientation:number):Sam
   }
   const chart=ellipsoidChart(q);
   const shell=chart&&thinEllipsoid({...chart,sign:orientation},radius,n,true);
-  if(shell)return {...shell,coverage:certified};
+  if(shell){
+    checkEllipsoidMesh(q,shell,orientation);
+    return {...shell,coverage:certified};
+  }
 }
 
 const composition=equationMemo(e=>{
@@ -136,22 +143,60 @@ function separate(q:CentralQuadric,p:PowerForm){
   return false;
 }
 
-export function highLayerPreview(e:Equation,radius:number,n:number,section?:Section){
-  if(e.frame||e.degree<=12||e.degree%2||e.terms.length>512||isAlgebraicEquation(e))return;
-  const stack=nested(e,radius,n,section);
-  if(stack)return stack;
+function offsetPreview(e:Equation,radius:number,n:number,section?:Section){
   const translated=offsetShells(e,radius,section?.projection.axis);
   if(translated){
     const {layers,limited}=translated;
     if(limited)throw tooClose(layers.length,section,layers.some(l=>l.point));
     const meshes:SampledMap[]=[];
     for(const {equation:form} of layers){
-      const mesh=localPowerPreview(form,radius,n,section?.projection);
+      const q=form.degree===2?centralQuadric(section?[section.plane,form]:[form]):undefined;
+      const orientation=q&&q.axes[0].weight[0]<0n?-1:1;
+      const mesh=q?quadric(q,radius,n,orientation)??ellipsoidCap(q,radius,n,orientation):
+        localPowerPreview(form,radius,n,section?.projection);
+      if(!mesh)return;
+      meshes.push(mesh);
+    }
+    // A coincident isolated point may have been removed, leaving a
+    // single regular shell. Its contact coordinates still need f64.
+    const mesh={...join(meshes,!!section),preserveVertexPrecision:true as const};
+    const rays=translated.sameQuadric&&surfaceSupport(e,radius,n)?.rayLayers;
+    return rays?{...mesh,rayLayers:rays}:mesh;
+  }
+  const pair=obliqueShells(e,radius,section?.plane);
+  if(pair){
+    if(pair.limited)throw tooClose(2,section,false);
+    const meshes:SampledMap[]=[];
+    for(const {chart,orientation} of pair.layers){
+      const mesh=quadric(chart,radius,n,orientation);
       if(!mesh)return;
       meshes.push(mesh);
     }
     return join(meshes,!!section);
   }
+}
+
+// Ordinary-degree contours can split the two factors independently
+// before ever measuring their separation. Intercept the exact pair
+// first, preserving both multiplicities in the unsimplified input.
+export function lowLayerPreview(input:Equation,radius:number,n:number,section?:PlaneSection){
+  const e=section?.restriction??input;
+  if(e.degree<4||e.degree>12||e.degree%2||n>160||e.terms.length>455||isAlgebraicEquation(e))return;
+  if(section){
+    if(isAlgebraicEquation(section.plane)||section.plane.terms.every(t=>t.powers[3]))return;
+    const rows=planeProjection(section.plane),axis=rows.findIndex((r,i)=>!r[i][0]);
+    if(axis>=0&&axis<3)return offsetPreview(e,radius,n,{projection:{axis,row:rows[axis]},plane:section.plane});
+    return;
+  }
+  let world;
+  try{world=e.frame?worldEquation(e):e;}catch{return;}
+  return offsetPreview(world,radius,n);
+}
+
+export function highLayerPreview(e:Equation,radius:number,n:number,section?:Section){
+  if(e.frame||e.degree<=12||e.degree%2||e.terms.length>512||isAlgebraicEquation(e))return;
+  const stack=nested(e,radius,n,section)??offsetPreview(e,radius,n,section);
+  if(stack)return stack;
   const factors=surfaceProduct(e);
   if(!factors)return perturbedPowerPreview(e,radius,n,section?.projection);
   const [a,b]=factors,q=centralQuadric(section?[section.plane,a]:[a]),p=localPowerForm(b,section?.projection);

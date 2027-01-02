@@ -154,7 +154,7 @@ export function differentialSpec(t:ToolDescriptor,original?:ToolSpecification):T
         return result;
       };
       if(objects[0]?.vectorField)return {status:'invalid',reason:'平行向量场不是曲线或曲面的移动标架'};
-      if(original&&!objects.some(v=>v.approximate)&&(t.command==='TangentPlane'||objects[0].cubic))
+      if(original&&!objects.some(v=>v.approximate)&&(t.command==='TangentPlane'||objects[0].cubic||objects[0].ellipticQuartic||objects[0].quadricSystem))
         return original.evaluate(d,objects,kernel);
       try{
         const raw=d.parameters.expressions??d.parameters.scalars??[];

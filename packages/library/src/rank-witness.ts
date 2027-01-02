@@ -52,7 +52,7 @@ function graphWitness(equations:P[],open:P[][],count:number){
 // fixing the others to 0 or 1. For independent one-variable conditions
 // one may choose the parameters separately. A failed slice gives no
 // information about the rest of a coupled locus.
-function realWitness(equations:P[],open:P[][],count:number){
+export function realWitness(equations:P[],open:P[][],count:number){
   const all=[...equations,...open.flat()];
   if(all.reduce((n,p)=>n+p.size,0)>120||all.some(p=>[...p.values()].some(t=>
     degree(t.powers)>16||t.value.some(n=>n.toString(2).length>128))))return;

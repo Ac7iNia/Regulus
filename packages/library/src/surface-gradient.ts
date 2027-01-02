@@ -98,37 +98,94 @@ export function surfaceGradient(world:Equation|PreviewField){
   const terms=world.terms.map(({coefficient,powers:[i,j,k]})=>({c:typeof coefficient==='number'?coefficient:numeric(coefficient),i,j,k}));
   const powers=()=>new Float64Array(world.degree+1).fill(1);
   const X=powers(),Y=powers(),Z=powers();
-  function general(x:number,y:number,z:number,normals?:number[],raw=false){
+  function prepare(x:number,y:number,z:number){
     for(let i=1;i<X.length;i++){
       X[i]=X[i-1]*x;Y[i]=Y[i-1]*y;Z[i]=Z[i-1]*z;
     }
+  }
+  function general(x:number,y:number,z:number,normals?:number[],raw=false){
+    prepare(x,y,z);
     let f=0,dx=0,dy=0,dz=0;
+    if(!normals){
+      for(const {c,i,j,k} of terms)f+=c*X[i]*Y[j]*Z[k];
+      return f;
+    }
     for(const {c,i,j,k} of terms){
       const cx=c*X[i],cy=cx*Y[j];
       f+=cy*Z[k];
-      if(!normals)continue;
       if(i)dx+=i*c*X[i-1]*Y[j]*Z[k];
       if(j)dy+=j*cx*Y[j-1]*Z[k];
       if(k)dz+=k*cy*Z[k-1];
     }
-    if(normals)normal(normals,raw,dx,dy,dz);
+    normal(normals,raw,dx,dy,dz);
     return f;
   }
   const evaluate=(world.degree===4?evenQuartic(terms):undefined)??
     (world.degree===4||world.degree===3?denseGradient(terms,general):undefined)??general;
+  function compileAxial(){
+    // Omitting transverse partials is safe only if both are finite:
+    // 0*Infinity would force a bisection. With |coordinate| <= 2^12
+    // each sum of at most 2^13 partials is bounded by
+    // 2^(500 + 12*32 + 5 + 13), leaving room even for the edge length.
+    const count=terms.length;
+    const axial=world.degree>=5&&world.degree<=32&&count>=16&&count<=8192&&
+      terms.every(({c,i,j,k})=>Math.abs(c)<=2**500&&i+j+k<=world.degree&&
+        Number.isInteger(i)&&Number.isInteger(j)&&Number.isInteger(k)&&i>=0&&j>=0&&k>=0);
+    // Keep the original monomial order. Pack only bounded exponents,
+    // once per field, for the inner Newton loop.
+    if(!axial)return;
+    const A=new Uint8Array(count),B=new Uint8Array(count),C=new Uint8Array(count),D=new Float64Array(count);
+    for(let q=0;q<count;q++){
+      const {c,i,j,k}=terms[q];
+      A[q]=i;B[q]=j;C[q]=k;D[q]=c;
+    }
+    // Keep the same multiplication order for each partial as in general.
+    return function along(axis:number,x:number,y:number,z:number){
+      prepare(x,y,z);
+      let f=0,d=0;
+      if(axis===0){
+        for(let q=0;q<count;q++){
+          const i=A[q],j=B[q],k=C[q],c=D[q];
+          f+=c*X[i]*Y[j]*Z[k];
+          if(i)d+=i*c*X[i-1]*Y[j]*Z[k];
+        }
+      }else if(axis===1){
+        for(let q=0;q<count;q++){
+          const i=A[q],j=B[q],k=C[q],c=D[q];
+          const cx=c*X[i];
+          f+=cx*Y[j]*Z[k];
+          if(j)d+=j*cx*Y[j-1]*Z[k];
+        }
+      }else{
+        for(let q=0;q<count;q++){
+          const i=A[q],j=B[q],k=C[q],c=D[q];
+          const cy=c*X[i]*Y[j];
+          f+=cy*Z[k];
+          if(k)d+=k*cy*Z[k-1];
+        }
+      }
+      gradient[axis]=d;
+      return f;
+    };
+  }
   // At higher degree a single secant can be far off even on a smooth
-  // surface. Correct along the same edge, keeping the best residual, a
-  // shrinking sign bracket and a fixed evaluation budget. The derivative
-  // is also the gradient needed for the final vertex normal.
-  const gradient=[0,0,0];
+  // surface. Preserve the bracket, iteration budget and best residual.
+  // An axial step needs just one partial. Recompute the full normal at
+  // the selected point, which need not be the last Newton iterate.
+  const gradient=[0,0,0],along=compileAxial();
   function correct(a:V,b:V,lo:number,hi:number,normals:number[]):V{
     const x=b[0]-a[0],y=b[1]-a[1],z=b[2]-a[2];
+    const axis=y===0&&z===0?0:x===0&&z===0?1:x===0&&y===0?2:-1;
+    const partial=along&&axis>=0&&lo<0&&hi>0&&Number.isFinite(lo-hi)&&
+      Math.max(Math.abs(a[0]),Math.abs(a[1]),Math.abs(a[2]),Math.abs(b[0]),Math.abs(b[1]),Math.abs(b[2]))<=4096;
+    if(partial)gradient[0]=gradient[1]=gradient[2]=0;
     const target=Math.max(-lo,hi)*1e-11;
     let left=0,right=1,t=lo/(lo-hi),best=t,error=Infinity,nx=0,ny=0,nz=0;
     // A nearly tangent crossing can need several bisections before
     // Newton steps converge. Only unresolved edges consume the tail.
     for(let step=0;step<8;step++){
-      const f=evaluate(a[0]+t*x,a[1]+t*y,a[2]+t*z,gradient,true);
+      const u=a[0]+t*x,v=a[1]+t*y,w=a[2]+t*z;
+      const f=partial?along(axis,u,v,w):evaluate(u,v,w,gradient,true);
       if(!Number.isFinite(f))break;
       const abs=Math.abs(f);
       if(abs<error){
@@ -142,10 +199,10 @@ export function surfaceGradient(world:Equation|PreviewField){
       if(next===t)break;
       t=next>left&&next<right?next:(left+right)/2;
     }
-    const length=Math.hypot(nx,ny,nz);
-    if(length&&Number.isFinite(length))normals.push(nx/length,ny/length,nz/length);
-    else normals.push(0,0,0);
-    return [a[0]+best*x,a[1]+best*y,a[2]+best*z];
+    const p:V=[a[0]+best*x,a[1]+best*y,a[2]+best*z];
+    if(partial&&error<Infinity)evaluate(...p,normals);
+    else normal(normals,false,nx,ny,nz);
+    return p;
   }
   function onEdge(a:V,b:V,lo:number,hi:number,normals:number[]){
     // Refine inside the original sign bracket. Adjacent cells share the

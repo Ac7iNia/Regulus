@@ -1,6 +1,7 @@
-import {certifiedBasis,type BasisCertificate} from './ag-basis.ts';
+import {certifiedBasis,checkGenerators,type BasisCertificate} from './ag-basis.ts';
 import {affineWeight} from './coordinate-frame.ts';
 import {Ring,independent} from './ideal.ts';
+import {needsSparseContraction,principalSaturation,relationIntersection} from './ideal-relations.ts';
 import type {Polynomial as P} from './polynomial.ts';
 import {divide,one} from './roots.ts';
 
@@ -64,6 +65,30 @@ function auxiliary(r:Ring,mode?:'large'){
 
 export function intersectIdeals(r:Ring,left:P[],right:P[],steps?:EliminationStep[],mode?:'large'):P[]{
   if(!left.length||!right.length)return [];
+  // With an available auxiliary axis, elimination of s from s*I and
+  // (1-s)*J gives all of I intersect J. For thick components the full
+  // coefficient matrix of Schreyer lifts can dwarf the ideal itself.
+  // Build it only when an elimination transcript was requested.
+  if(!steps&&mode==='large'&&r.names.length<32&&left.length+right.length>=6&&
+      !needsSparseContraction(left)&&!needsSparseContraction(right)){
+    checkGenerators(r,left);checkGenerators(r,right);
+    const {lex,lift,s}=auxiliary(r,mode),work=lex.sparseBasisRing(),t=work.sub(work.scalar(),s);
+    const basis=work.basis([...left.map(p=>work.mul(s,lift(p))),...right.map(p=>work.mul(t,lift(p)))]);
+    const original=r.sparseBasisRing();
+    const rows=basis.filter(p=>independent(p,1)).map(p=>{
+      const q:P=new Map();
+      original.spend(1+p.size);
+      for(const term of p.values()){
+        const powers=term.powers.slice(1);
+        q.set(powers.join(),{powers,value:term.value});
+      }
+      return q;
+    });
+    return original.basis(rows);
+  }
+  if(!steps&&(mode==='large'||r.names.length<10)&&(r.names.length===32||left.length+right.length>=6||
+    needsSparseContraction(left)||needsSparseContraction(right)))
+    return relationIntersection(r.sparseBasisRing(),left,right);
   const {lex,lift,s}=auxiliary(r,mode),t=lex.sub(lex.scalar(),s);
   // Specialising s to 1 or 0 gives the two inclusions into the factors.
   return contract(lex,[...left.map(p=>lex.mul(s,lift(p))),...right.map(p=>lex.mul(t,lift(p)))],r,steps);
@@ -76,6 +101,13 @@ export function saturateIdeal(r:Ring,forms:P[],guards:P[],steps?:EliminationStep
   for(const g of guards){
     r.spend(1);
     if(!g.size)continue;
+    if(!steps&&(mode==='large'||r.names.length<10)&&
+       (r.names.length===32||needsSparseContraction(forms)||needsSparseContraction([g]))){
+      const chart=principalSaturation(r.sparseBasisRing(),forms,g);
+      result=result?intersectIdeals(r,result,chart,steps,mode):chart;
+      if(!result.length)break;
+      continue;
+    }
     const {lex,lift,s}=auxiliary(r,mode);
     const chart=contract(lex,[...forms.map(lift),lex.sub(lex.scalar(),lex.mul(s,lift(g)))],r,steps);
     result=result?intersectIdeals(r,result,chart,steps,mode):chart;

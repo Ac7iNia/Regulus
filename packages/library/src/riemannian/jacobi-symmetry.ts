@@ -1,15 +1,16 @@
 import {fraction,plus,times,type Rational} from '../polynomial.ts';
-import {compare,difference,divide,zero as rationalZero} from '../roots.ts';
-import {squareRoot} from '../section-elimination.ts';
+import {difference,divide,negate,zero as rationalZero} from '../roots.ts';
 import {dd,type DD} from '../numeric/dd.ts';
 import type {JetProgram} from '../numeric/jet-program.ts';
 import type {TaylorEnclosure} from '../numeric/validated-taylor.ts';
 import {fractions} from './atlas-identities.ts';
 import {FlowTape} from './flows-tape.ts';
 import type {FlowChart} from './flow-types.ts';
-import {periodWitness,type SeparateTimes} from './jacobi-periods.ts';
+import {periodWindow,periodWitness} from './jacobi-periods.ts';
 
-type Test=(left:DD,right:DD)=>'isotropic'|'commensurate'|SeparateTimes|undefined;
+type Test=((left:DD,right:DD)=>'isotropic'|ReturnType<typeof periodWitness>)&{
+  window?:(left:DD,right:DD)=>ReturnType<typeof periodWindow>;
+};
 const records=new WeakMap<TaylorEnclosure,()=>Test|undefined>();
 
 // Positive crossing forms require the metric connection, including off
@@ -47,8 +48,10 @@ export function checkJacobiConnection(chart:FlowChart){
 // x=x0+t*v0, v and the two parallel fields E stay fixed. With arbitrary
 // 2x2 coefficient matrices Y,Z, J=E Y and P=E Z must satisfy
 // Y'=Z, Z'=-K(t)Y. No equality is inferred from samples of the flow.
-function invariant(program:JetProgram,start:DD[]):Test|undefined{
-  const {variables,value,ring,evaluate,add,mul,zero,same}=fractions(9);
+function invariant(program:JetProgram,start:DD[],reverse:boolean):Test|undefined{
+  // Treat analytic subexpressions as formal atoms. There is no local
+  // switch box here from which to infer a branch along the whole ray.
+  const {variables,value,ring,evaluate,add,mul,zero,same}=fractions(9,[]);
   type F=typeof variables[number];
   const neg=(a:F)=>mul(value(dd(-1)),a),sub=(a:F,b:F)=>add(a,neg(b));
   const y=start.map(value),v=y.slice(3,6),e=y.slice(6,9),f=y.slice(9,12);
@@ -78,23 +81,29 @@ function invariant(program:JetProgram,start:DD[]):Test|undefined{
   if(!equal(evaluate(program,input),expected))return;
   if(same(a,h)&&same(b,zero)&&same(c,zero))return ()=>'isotropic';
 
-  // For a constant matrix with distinct positive eigenvalues, two zeros
-  // coincide iff the two frequencies are commensurate and the bracket
-  // contains a common multiple of their half periods.
-  const key=ring.names.map(()=>0).join();
-  function constant(z:F){
+  // On a ray with K(t)=K0/(1+beta*t)^4, put s=t/(1+beta*t) and
+  // Y=(1+beta*t)Z(s). Then Y''=Z''/(1+beta*t)^3, so Z''=-K0 Z
+  // with the same initial data. This includes beta=0. Coefficients at
+  // zero only propose the parameters. Require a full symbolic identity.
+  const key=ring.names.map(()=>0).join(),linearKey=ring.names.map((_,i)=>i?0:1).join();
+  const scalar=(q:Rational)=>({num:ring.scalar(q),den:ring.scalar()});
+  function candidate(z:F){
     const den=z.den.get(key)?.value;
     if(!den)throw new RangeError('不能在原点取值');
     const q=divide(z.num.get(key)?.value??rationalZero,den);
-    if(!same(z,{num:ring.scalar(q),den:ring.scalar()}))throw new RangeError('非常系数');
-    return q;
+    const n1=z.num.get(linearKey)?.value??rationalZero,d1=z.den.get(linearKey)?.value??rationalZero;
+    return {q,derivative:divide(difference(n1,times(q,d1)),den)};
   }
-  const [A,B,C,D]=[a,b,c,h].map(constant);
-  const square=(q:Rational)=>times(q,q),trace=plus(A,D);
-  const gap=squareRoot(plus(square(difference(A,D)),times(fraction(4n),times(B,C))));
-  if(!gap||compare(trace,gap)<=0n)return;
-  const slow=divide(difference(trace,gap),fraction(2n)),fast=divide(plus(trace,gap),fraction(2n));
-  return (left,right)=>periodWitness(slow,fast,constant(value(left)),constant(value(right)));
+  const entries=[a,b,c,h],data=entries.map(candidate),pivot=data.find(z=>z.q[0]);
+  if(!pivot)return;
+  const beta=divide(pivot.derivative,times(fraction(-4n),pivot.q));
+  const affine=add(value(dd(1)),mul(scalar(beta),variables[0])),square=mul(affine,affine),fourth=mul(square,square);
+  if(!entries.every((z,i)=>same(mul(z,fourth),scalar(data[i].q))))return;
+  const [A,B,C,D]=data.map(z=>z.q),trace=plus(A,D),determinant=difference(times(A,D),times(B,C));
+  // Isolation works with positive time tau, even on a backwards ray.
+  const spectrum={trace,determinant,slope:reverse?negate(beta):beta};
+  return Object.assign((left:DD,right:DD)=>periodWitness(spectrum,candidate(value(left)).q,candidate(value(right)).q),
+    {window:(left:DD,right:DD)=>periodWindow(spectrum,left,right)});
 }
 
 export function bindJacobiSymmetry(box:TaylorEnclosure,program:JetProgram){
@@ -103,20 +112,29 @@ export function bindJacobiSymmetry(box:TaylorEnclosure,program:JetProgram){
   // Only the recorded, unperturbed initial data belong to this proof.
   const initial=box.at(box.start);
   if(initial.length!==24||initial.some(x=>x.estimate||x.radius))return;
-  const tape=structuredClone(program),start=initial.map(x=>x.mid);
-  records.set(box,()=>invariant(tape,start));
+  const tape=structuredClone(program),start=initial.map(x=>x.mid),reverse=box.end.hi<0;
+  records.set(box,()=>invariant(tape,start,reverse));
 }
 
-export function doubleCrossing(box:TaylorEnclosure,left:DD,right:DD){
+function proof(box:TaylorEnclosure){
   const build=records.get(box);
   if(!build)return;
   try{
     const test=build();
     records.set(box,()=>test);
-    return test?.(left,right);
+    return test;
   }catch{
-    // Non-rational or over-budget identities are not evidence of a
+    // Unproved or over-budget identities are not evidence of a
     // multiple zero. The interval count still applies independently.
     records.delete(box);
   }
+}
+
+export function doubleCrossing(box:TaylorEnclosure,left:DD,right:DD){
+  try{return proof(box)?.(left,right);}
+  catch(error){if(!(error instanceof RangeError))throw error;}
+}
+export function spectralWindow(box:TaylorEnclosure,left:DD,right:DD){
+  try{return proof(box)?.window?.(left,right);}
+  catch(error){if(!(error instanceof RangeError))throw error;}
 }

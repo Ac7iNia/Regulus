@@ -1,8 +1,10 @@
 import {mathLimits,type ExactComplexInput,type IdealSolution} from '@projective3d/contracts';
 import {saturateIdeal} from './ag-closure.ts';
 import {standardBoxes} from './ag-invariants.ts';
+import {coneCentre} from './primary-cone.ts';
 import {complexSlots,ComplexLiftUnavailable} from './complex-roots.ts';
-import type {PairLift} from './complex-quadratic.ts';
+import {isolatePointLayers,verifyPointIsolation} from './complex-isolation.ts';
+import {DeferredPairProjection,type PairLift} from './complex-quadratic.ts';
 import {complexGraph} from './complex-graph.ts';
 import {complexFibres} from './complex-fibres.ts';
 import {blockRadicals,quadraticBlock} from './block-radicals.ts';
@@ -13,6 +15,7 @@ import {evaluateRows,type Pair,type Row} from './quadratic-values.ts';
 import {common,compare,decompose,divide,encode,negate,one,quotient,trim,zero,type Poly} from './roots.ts';
 import {squareFree} from './research-interval.ts';
 import {RadicalField,rational} from './selected-field.ts';
+import {SelectedComplexField} from './selected-complex.ts';
 
 type Solver=(r:Ring,basis:P[])=>IdealSolution;
 type RealPoint=IdealSolution['roots'][number];
@@ -37,11 +40,9 @@ function single(r:Ring,basis:P[],length:number,values:Q[]):IdealSolution{
     roots:[{interval:['0','0'],multiplicity:length,exact,approximation}]};
 }
 
-export function finiteCone(r:Ring,basis:P[]){
-  if(basis.some(p=>new Set([...p.values()].map(t=>t.powers.reduce((a,b)=>a+b,0))).size>1))return;
-  // A finite homogeneous affine variety is the origin: the orbit of any
-  // nonzero point under scalar multiplication would be infinite.
-  return single(r,basis,lengthOf(r,basis),r.names.map(()=>zero));
+export function finiteCone(r:Ring,basis:P[],source?:P[]){
+  const centre=coneCentre(r,basis,source);
+  if(centre)return single(r,basis,lengthOf(r,basis),centre);
 }
 
 // Connected components of the variable-equation incidence graph are
@@ -102,19 +103,56 @@ function complexPoints(result:IdealSolution,pairLift?:PairLift):ComplexPoint[]{
 function liftAll(parts:IdealSolution[],pairLift?:PairLift){
   try{return {blocks:parts.map(p=>complexPoints(p,pairLift))};}
   catch(error){
-    if(!(error instanceof ComplexLiftUnavailable))throw error;
-    return {blocks:parts.map(()=>[]),reason:error.message};
+    const deferred=error instanceof DeferredPairProjection;
+    if(!deferred&&!(error instanceof ComplexLiftUnavailable))throw error;
+    return {blocks:parts.map(()=>[]),reason:error.message,deferred};
   }
+}
+
+// A block may have lost the small base after a saturation or a change
+// of order. Try the original equations just once, only after the direct
+// projections and orbit decompositions have all declined. The real slot
+// order and all independently computed lengths remain authoritative.
+export function sourceFibres(r:Ring,source:P[],solve:Solver){
+  let tried=false,trial:IdealSolution|undefined;
+  function liftSource(){
+    if(!tried){
+      tried=true;
+      trial=complexFibres(r,source,(q,b)=>{
+        const v=solve(q,b);
+        if(!v.complex||v.complexRoots||v.nonRealReason)return v;
+        const {blocks:[complexRoots],reason}=liftAll([v],{ring:q,mode:'extended'});
+        return reason?{...v,nonRealReason:reason}:{...v,complexRoots};
+      },true);
+    }
+    return !!trial?.complexRoots;
+  }
+  function restore(v:IdealSolution){
+    if(!v.nonRealReason||v.status!=='finite'||!liftSource()||!trial?.complexRoots||trial.degree!==v.degree||
+       trial.supportDegree!==v.supportDegree||trial.nonReal!==v.nonReal||trial.roots.length!==v.roots.length)return v;
+    const {nonRealReason,nonRealIsolation,nonRealProduct,...base}=v;
+    return {...base,complexRoots:trial.complexRoots};
+  }
+  return {liftSource,restore};
 }
 
 // A triangular chart can already be in shape position, e.g. the
 // one-variable stratum at infinity. It needs the same lifting policy as
 // a component of a Cartesian product.
-export function deepComplex(result:IdealSolution,pairLift?:PairLift):IdealSolution{
+export function deepComplex(result:IdealSolution,pairLift?:PairLift,original?:P[]):IdealSolution{
   if(!result.complex?.factors.some(f=>f.nonReal&&f.coefficients.length>7))return result;
   const {complex,...base}=result;
-  const {blocks:[complexRoots],reason}=liftAll([result],pairLift);
-  if(reason)return {...base,nonRealReason:reason};
+  const {blocks:[complexRoots],reason,deferred}=liftAll([result],pairLift);
+  if(reason){
+    if(!deferred&&pairLift?.mode==='extended'&&original)try{
+      const {ring}=pairLift;
+      const layers=ring.optional(mathLimits.requestBytes/64,()=>isolatePointLayers(ring,original,result));
+      if(layers)return {...base,nonRealReason:reason,nonRealIsolation:layers};
+    }catch(error){
+      if(!(error instanceof Error)||error.constructor!==Error)throw error;
+    }
+    return {...base,nonRealReason:reason};
+  }
   if(complexRoots.length!==complex.factors.reduce((s,f)=>s+f.nonReal,0)||
     complexRoots.reduce((s,p)=>s+p.multiplicity,0)!==result.nonReal)
     throw new Error('非实点提升与支撑计数不符');
@@ -165,7 +203,49 @@ function cartesian(r:Ring,basis:P[],degree:number,groups:NonNullable<ReturnType<
   }
   visit(0,1,true,true,['0','0']);
   const radical=blocks.every(b=>b.result.radicalBasis)?blocks.flatMap(b=>b.result.radicalBasis!):undefined;
-  return assemble(r,basis,degree,roots,complexRoots,count,radical,lifted.reason);
+  // Separate coordinate certificates can each fit while their common
+  // embedding exceeds the tower limit. Retain the independently proved
+  // local lengths and real points, but never publish a prefix of slots.
+  if(compact&&!lifted.reason)try{
+    r.optional(mathLimits.requestBytes/64,()=>{
+      for(const {coordinates} of complexRoots){
+        const active=blocks.filter(({indices})=>indices.some(i=>{
+          const z=coordinates[i];
+          return typeof z==='string'?!rational.test(z):z.some(s=>!rational.test(s));
+        }));
+        if(active.length<2)continue;
+        const field=new SelectedComplexField(coordinates);
+        r.spend(field.dimension);
+      }
+    });
+  }catch(error){
+    if(!(error instanceof Error)||error.constructor!==Error)throw error;
+    return assemble(r,basis,degree,roots,[],count,radical,'非实点联合嵌入未完成, '+error.message);
+  }
+  const result=assemble(r,basis,degree,roots,complexRoots,count,radical,lifted.reason);
+  // A rational singleton contributes fixed coordinates and its local
+  // length to every disk of the moving block. There is still one common
+  // parameter. Two independently moving blocks need a different proof.
+  const moving=blocks.find(b=>b.result.nonRealIsolation);
+  if(!moving||!lifted.reason)return result;
+  const fixed:string[][]=r.names.map(()=>[]);
+  let length=1;
+  for(const block of blocks)if(block!==moving){
+    const [point]=block.result.roots;
+    if(block.result.supportDegree!==1||!point?.exact||!point.exact.every(s=>rational.test(s)))return result;
+    length*=point.multiplicity;
+    block.indices.forEach((i,j)=>fixed[i]=point.exact![j]==='0'?[]:[point.exact![j]]);
+  }
+  const nonRealIsolation=moving.result.nonRealIsolation!.map(layer=>{
+    const map=fixed.slice();
+    moving.indices.forEach((i,j)=>map[i]=layer.map[j]);
+    return {...layer,map,multiplicity:layer.multiplicity*length};
+  });
+  const liftedResult={...result,nonRealIsolation};
+  try{
+    return r.optional(mathLimits.requestBytes/64,()=>
+      verifyPointIsolation(r,basis,liftedResult)?liftedResult:result);
+  }catch{return result;}
 }
 
 // A reduced lex basis with a leading variable x contains no other term
@@ -267,12 +347,7 @@ function graphBlocks(r:Ring,basis:P[],degree:number,solve:Solver){
 // An explicit graph coordinate can be last in the input order. Putting
 // it first prevents lex elimination from combining independent high
 // degree fibres into one much larger univariate polynomial.
-export function orderedGraph(r:Ring,source:P[],solve:Solver,mode?:PairLift['mode']){
-  if(r.names.length<2||!source.some(p=>[...p.values()].some(t=>t.powers.some(k=>k>6))))return;
-  if(mode==='extended'){
-    const fibres=complexFibres(r,source,solve);
-    if(fibres)return fibres;
-  }
+export function orderedGraph(r:Ring,source:P[],solve:Solver){
   if(r.names.length<3)return;
   const groups=components(r,source);
   if(groups?.some(g=>g.indices.length===2)){
@@ -313,16 +388,25 @@ export function orderedGraph(r:Ring,source:P[],solve:Solver,mode?:PairLift['mode
 
 // Substitute only rational coordinates forced on the entire support. Use
 // these equations to select open sets, never to compute scheme lengths.
-function projections(r:Ring,basis:P[],values:(Q|undefined)[]){
+function projections(r:Ring,basis:P[],values:(Q|undefined)[],sparse=false){
   const rows=new Map<number,Poly>();
-  for(const p of basis){
+  equations:for(const p of basis){
     let axis=-1;
     const row:Poly=[];
     for(const t of p.values()){
       let q=t.value,k=0;
+      if(sparse){
+        r.spend(t.powers.length);
+        if(t.powers.some((n,i)=>n&&values[i]?.[0]===0n))continue;
+      }
       for(const [i,n] of t.powers.entries())if(n){
         const x=values[i];
         if(x){
+          if(sparse&&n>512){
+            if(x[1]!==1n||x[0]!==1n&&x[0]!==-1n)continue equations;
+            if(n%2)q=times(q,x);
+            continue;
+          }
           r.spend(n);
           for(let j=0;j<n;j++){
             q=times(q,x);
@@ -334,6 +418,10 @@ function projections(r:Ring,basis:P[],values:(Q|undefined)[]){
         }
       }
       if(axis===-2)break;
+      // For support detection a lone x^N forces x=0. Never apply this
+      // to just one term of a sum or to the quotient-length computation.
+      if(sparse&&p.size===1&&k)k=1;
+      if(k>512)continue equations;
       while(row.length<=k)row.push(zero);
       row[k]=plus(row[k],q);
       if(oversizedCoefficient(row[k]))throw new Error('三角回代系数超出预算');
@@ -344,6 +432,65 @@ function projections(r:Ring,basis:P[],values:(Q|undefined)[]){
     rows.set(axis,old?common(old,row):row);
   }
   return rows;
+}
+
+// A univariate consequence with linear square-free part fixes that
+// coordinate on the entire support. Repeat until no new value is forced.
+function projectedSupport(r:Ring,basis:P[],sparse:boolean){
+  const values:(Q|undefined)[]=r.names.map(()=>undefined);
+  for(;;){
+    const rows=projections(r,basis,values,sparse);
+    let changed=false;
+    for(const [i,p] of rows){
+      if(sparse)r.spend(p.length**2);
+      const f=squareFree(p);
+      if(f.length!==2)continue;
+      values[i]=divide(negate(f[0]),f[1]);
+      changed=true;
+    }
+    if(!changed||values.every(Boolean))return {values,rows};
+  }
+}
+
+// Nilpotent thickness is measured on the original leading ideal.
+// Independent subsets are multiplied as finite algebras.
+export function sparseBlocks(r:Ring,basis:P[],solve:Solver){
+  const degree=lengthOf(r,basis);
+  const {values}=projectedSupport(r,basis,true);
+  if(values.every((v):v is Q=>!!v))return single(r,basis,degree,values);
+  const groups=components(r,basis);
+  if(groups)return cartesian(r,basis,degree,groups,solve);
+}
+
+// In one variable x^m G(x), G(0) != 0, is a product of coprime
+// ideals. Isolate x G once for the common real order. The original
+// multiplicity at zero is independent of every root of G. Only compress
+// if m > deg G, so no other multiplicity can equal the restored one.
+export function sparseAxis(r:Ring,basis:P[],solve:Solver){
+  if(r.names.length!==1||basis.length!==1)return;
+  const [p]=basis,d=r.leading(p).powers[0];
+  const m=Math.min(...[...p.values()].map(t=>t.powers[0]));
+  const span=d-m;
+  if(span>mathLimits.extendedIsolatedDegreeLimit)return;
+  if(m<=Math.max(1,span))return solve(r,basis);
+  const small:P=new Map();
+  for(const {powers,value} of p.values())r.append(small,[powers[0]-m+1],value);
+  const result=solve(r,[small]);
+  if(result.status!=='finite'||result.degree!==span+1)return;
+  const origin=result.roots.find(root=>root.exact?.[0]==='0');
+  if(!origin||origin.multiplicity!==1)return;
+  origin.multiplicity=m;
+  if(result.complex){
+    const {factors}=result.complex;
+    const i=factors.findIndex(f=>f.coefficients[0]==='0');
+    if(i<0||factors[i].multiplicity!==1)return;
+    const layer=factors[i];
+    if(layer.coefficients.length===2)factors.splice(i,1);
+    else layer.coefficients=layer.coefficients.slice(1);
+    factors.push({coefficients:['0','1'],multiplicity:m,nonReal:0});
+  }
+  const text=r.print(p);
+  return {...result,basis:[text],degree:d,polynomial:text.replace(/[A-Za-z_]\w*/g,'α')};
 }
 
 function axisPolynomial(r:Ring,axis:number,factor:Poly){
@@ -371,18 +518,8 @@ function gridRadical(r:Ring,basis:P[],values:(Q|undefined)[],rows:Map<number,Pol
 export function finiteBlocks(r:Ring,basis:P[],deep:boolean,solve:Solver):IdealSolution|undefined{
   const degree=lengthOf(r,basis);
   if(!deep&&degree<=18)return;
-  const values:(Q|undefined)[]=r.names.map(()=>undefined);
-  let rows:Map<number,Poly>;
-  while(true){
-    rows=projections(r,basis,values);
-    if(values.every((q):q is Q=>!!q))return single(r,basis,degree,values);
-    let changed=false;
-    for(const [axis,row] of rows){
-      const sf=squareFree(row);
-      if(sf.length===2){values[axis]=divide(negate(sf[0]),sf[1]);changed=true;}
-    }
-    if(!changed)break;
-  }
+  const {values,rows}=projectedSupport(r,basis,false);
+  if(values.every((q):q is Q=>!!q))return single(r,basis,degree,values);
   if(!deep){
     // The legacy interface requests one primitive element. Even a
     // separating linear form would have to distinguish this many points.

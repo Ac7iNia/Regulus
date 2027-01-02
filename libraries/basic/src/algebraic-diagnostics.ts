@@ -5,8 +5,11 @@ import {independentBinaryForms} from './singular-blocks.ts';
 import {inspectSingularities} from './singular-points.ts';
 import type {SingularScheme} from './singular-scheme.ts';
 
-type Step='section'|'factors'|'singular';
-type Report={rows:[string,string][];extract?:number;completed?:Step[]};
+import type {RealTopology} from './projective/quartic-topology.ts';
+import {inspectCurve,type Direction,type Extraction} from './curve-diagnostics.ts';
+import type {affineQuartic} from './projective/quartic-section.ts';
+export type Step='section'|'factors'|'singular';
+export type Report={title?:string;topology?:RealTopology;directions?:Direction[];affine?:ReturnType<typeof affineQuartic>;actions?:Extraction[];rows:[string,string][];extract?:number;completed?:Step[]};
 const budget='超出实时诊断预算';
 const unknown='未认证';
 
@@ -156,6 +159,7 @@ export function inspectAlgebraic(value:GeometryValue,kernel:KernelPort,extended=
   finished:readonly Step[]=[]):Report{
   if(value.approximate||value.precision&&value.precision.tier!=='exact')
     throw new Error('代数诊断需要精确对象');
+  if(value.kind==='curve'||value.kind==='circle')return inspectCurve(value,kernel,extended,progress,finished);
   if(value.kind==='tetrahedron')return {rows:[['类型',tetrahedron(value,new FormArithmetic(kernel))]]};
   const e=exactSurface(value);
   if(!extended&&(e.degree>6||e.terms.length>84||e.terms.reduce((s,t)=>s+t.coefficient.length,0)>16384))throw new Error(budget);
@@ -214,5 +218,5 @@ export function inspectAlgebraic(value:GeometryValue,kernel:KernelPort,extended=
     split(false);
   }
   const order=['次数','因子','重因子','孤立奇点','奇异线或面','奇异分量','无穷远截面'];
-  return {rows:[...rows].sort(([a],[b])=>order.indexOf(a)-order.indexOf(b)),...(extract&&{extract})};
+  return {rows:[...rows].sort(([a],[b])=>order.indexOf(a)-order.indexOf(b)),...(extract&&{extract,actions:[{row:'孤立奇点',tool:'SingularPoints'+(value.kind==='sphere'?'Sphere':value.kind==='quadric'?'Quadric':'')}]})};
 }

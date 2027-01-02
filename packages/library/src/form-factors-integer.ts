@@ -1,5 +1,5 @@
 import type {Equation} from '@projective3d/contracts';
-import {coefficient,fraction,gcd,times,type Rational as Q} from './polynomial.ts';
+import {coefficient,fraction,gcd,plus,times,type Rational as Q} from './polynomial.ts';
 import {difference,divide,encode} from './roots.ts';
 
 type Budget={left:number;maxTerms?:number};
@@ -144,13 +144,63 @@ export function rescaleRows(e:Equation,matrix:Q[][],work:Budget,threshold=4096){
   return {equation:{...e,terms},rows:a};
 }
 
+// A coefficient may combine a simple fraction from an entire binomial
+// row with the inverse d-th power of an axis scale. Clearing denominators
+// then fails before either cancellation. A convergent merely chooses the
+// split: both parts are pulled back exactly, including the signed tail.
+function splitPullback(e:Equation,matrix:Q[][],work:Budget,cap:number){
+  type Row=Equation['terms'][number];
+  if((work.left-=Math.ceil(e.terms.length/16))<0)throw new Error('稠密换基超出预算');
+  const main:Row[]=[],tail:Row[]=[];
+  for(const t of e.terms){
+    const value=coefficient(t.coefficient);
+    if(value[1]<limit){main.push(t);continue;}
+    const [n,d]=value;
+    let x=n<0n?-n:n,y=d,h=0n,k=1n,r=1n,s=0n;
+    while(y){
+      if(--work.left<0)throw new Error('稠密换基超出预算');
+      const q=x/y;
+      if(k+q*s>1n<<128n)break;
+      [x,y]=[y,x%y];[h,r]=[r,h+q*r];[k,s]=[s,k+q*s];
+    }
+    const head:Q=[n<0n?-r:r,s];
+    head.forEach(check);
+    if(r)main.push({...t,coefficient:encode(head)});
+    const rest=difference(value,head);
+    if(rest[0])tail.push({...t,coefficient:encode(rest)});
+  }
+  if(!tail.length||!main.length)throw new Error('稠密换基超出位长预算');
+  const {degree}=e,result=new Map<string,Row>();
+  for(const terms of [main,tail]){
+    const world=pullbackLayer({degree,terms},matrix,work,false);
+    if((work.left-=Math.ceil(world.terms.length/16))<0)throw new Error('稠密换基超出预算');
+    for(const t of world.terms){
+      const key=t.powers.join(),old=result.get(key);
+      if(!old)result.set(key,t);
+      else{
+        const q=plus(coefficient(old.coefficient),coefficient(t.coefficient));
+        q.forEach(check);
+        if(q[0])result.set(key,{powers:t.powers,coefficient:encode(q)});
+        else result.delete(key);
+      }
+      if(result.size>cap)throw new Error('稠密换基超出项数预算');
+    }
+  }
+  return {degree,terms:[...result.values()].sort(({powers:a},{powers:b})=>
+    b[0]-a[0]||b[1]-a[1]||b[2]-a[2])};
+}
+
 // Eliminate M by row operations, applying each inverse operation in
 // discovery order to F. After k steps the invariant is F_original(Mx) =
 // F_current(M_current x). A shear expands one binomial per monomial,
 // never a product of four dense powers. This is for invertible frames.
 export function integerPullback(e:Equation,matrix:Q[][],work:Budget):Equation{
+  return pullbackLayer(e,matrix,work,true);
+}
+function pullbackLayer(e:Equation,matrix:Q[][],work:Budget,split:boolean):Equation{
   if(!Number.isSafeInteger(e.degree)||e.degree<0||e.degree>1024||matrix.length!==4||matrix.some(row=>row.length!==4))
     throw new Error('稠密换基超出次数或维数预算');
+  if(e.terms.length>65536)throw new Error('整数多项式超出项数预算');
   // Only the change of basis uses the larger radix. Its largest key is
   // below 1025^4, exact even in the presence of carries during a shear.
   const base=e.degree+1,w=[base**3,base**2,base,1];
@@ -161,8 +211,10 @@ export function integerPullback(e:Equation,matrix:Q[][],work:Budget):Equation{
   };
   const powersOf=(key:number)=>w.map(n=>Math.floor(key/n)%base);
   const {equation,rows:a}=rescaleRows(e,matrix,work);
-  let {p,scale}=primitive(equation,index);
   const cap=Math.min(work.maxTerms??65536,65536);
+  if(split&&equation.terms.some(t=>t.coefficient.length>1200&&coefficient(t.coefficient)[1]>=limit))
+    return splitPullback(equation,a,work,cap);
+  let {p,scale}=primitive(equation,index);
   const spend=(n:number)=>{
     if((work.left-=Math.ceil(n/16))<0)throw new Error('稠密换基超出预算');
   };

@@ -10,7 +10,7 @@ const notCubic='需要光滑三次曲面经核验的 27 条互异单直线';
 // With b6 fixed, its ten neighbours are five pairs. Try one member of
 // each pair. A valid double six has precisely one b_i off the hub meeting
 // all a_j except a_i, and exactly the stated 12-by-12 incidence table.
-function doubleSix(graph:number[][]){
+export function doubleSix(graph:number[][]){
   const meet=(i:number,j:number)=>graph[i].includes(j);
   const pairs=graph[0].map(i=>[i,graph[0].find(j=>meet(i,j))!]).filter(([i,j])=>i<j);
   if(pairs.length!==5)throw new Error(notCubic);

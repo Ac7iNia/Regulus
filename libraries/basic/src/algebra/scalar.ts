@@ -20,18 +20,21 @@ export function parseComponent(source:string,extended:boolean):Rational{
   if(source==='1')return q1;
   if(source.length<=15&&/^-?\d+$/.test(source))return [BigInt(source),1n];
   if(source.length>(extended?5000:2500))throw new Error('数字过长');
+  // Avoid the ambiguous decimal/exponent split on thousands of digits.
+  // BigInt reads integers directly. The publication bound still applies.
+  if(/^[+-]?\d+$/.test(source))return checked([BigInt(source),1n],limit);
   if(/^[+-]?\d+\/[+-]?\d+$/.test(source)){
     const [n,d]=source.split('/');
     return checked(fraction(BigInt(n),BigInt(d)),limit);
   }
-  const scientific=/^([+-]?(?:\d+\.?\d*|\.\d+))[eE]([+-]?\d+)$/.exec(source);
+  const scientific=/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))[eE]([+-]?\d+)$/.exec(source);
   if(scientific){
     const exponent=Number(scientific[2]);
     if(Math.abs(exponent)>(extended?2466:1200))throw new Error('科学记数法指数超出上限');
     const scale=10n**BigInt(Math.abs(exponent));
     return checked(times(parseComponent(scientific[1],extended),exponent<0?[1n,scale]:[scale,1n]),limit);
   }
-  if(!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(source))throw new Error('需要有理数');
+  if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(source))throw new Error('需要有理数');
   const [whole,decimals='']=source.split('.');
   return checked(fraction(BigInt(whole+decimals),10n**BigInt(decimals.length)),limit);
 }

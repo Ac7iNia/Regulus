@@ -1,4 +1,10 @@
+export {tetraDirections} from './projective/infinity-tetra.ts';
+export {infinityDirections} from './projective/infinity-sections.ts';
+export type {Report as AlgebraicReport} from './algebraic-diagnostics.ts';
 export {inspectAlgebraic} from './algebraic-diagnostics.ts';
+export {isolatedCubicConfiguration} from './fano-isolated.ts';
+export {isolatedCubicMember,verifyIsolatedCubicMember} from './fano-member.ts';
+export {cuspidalCubicConfiguration,nodalCubicConfiguration} from './fano-node.ts';
 export {svdSmall} from './numeric-fit.ts';
 import {evaluateCompletePentahedron,evaluatePentahedronPart} from './pentahedron-tools.ts';
 import {registerPolygonTools} from './polygon.ts';

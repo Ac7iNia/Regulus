@@ -1,6 +1,6 @@
 import type {NumericMode} from '@projective3d/contracts';
 import {dd,ddAdd,ddSub,ddMul,ddDiv,twoSum,type DD} from './dd.ts';
-import {decimalParts,rationalWords} from './binary-source.ts';
+import {decimalRatio,rationalWords,units} from './binary-source.ts';
 import {elementaryRange,extraBits,fixedReplay,planarRange,unit} from './elementary-range.ts';
 
 // Absolute radii. "estimate" is sticky: native elementary functions and
@@ -27,12 +27,6 @@ const scale=1n<<1074n;
 // Every finite binary64 is an integer multiple of 2^-1074. Audit each
 // DD midpoint against the exact integer residual, including subnormals.
 // The largest binary product is below 4200 bits. No expansion history.
-function units(x:number){
-  if(x===0)return 0n;
-  word[0]=Math.abs(x);
-  const e=bits[0]>>52n,m=bits[0]&((1n<<52n)-1n);
-  return (x<0?-1n:1n)*(e?((1n<<52n)|m)<<(e-1n):m);
-}
 const pairUnits=(x:DD)=>units(x.hi)+units(x.lo);
 function radius(n:bigint,den=1n){
   if(!n)return 0;
@@ -53,21 +47,13 @@ export function ball(mid:number|DD,r=0,mode:NumericMode='f64',estimate=false):Nu
 }
 // Read each field once. Do not apply constructor defaults to an omitted
 // radius or estimate flag on an incoming ball.
-function verified(input:NumericBall){
+export function verified(input:NumericBall){
   if(!input)throw new RangeError('无效的数值区间');
   const {mid,radius,mode,estimate}=input;
   return checked(mid?.hi,mid?.lo,radius,mode,estimate);
 }
 export function decimalBall(text:string,mode:NumericMode):NumericBall{
-  if(text.length>2049)throw new RangeError('数值常量过长');
-  const [a,b,...extra]=text.split('/');
-  if(extra.length)throw new RangeError('无效有理常量');
-  let {p,q}=decimalParts(a);
-  if(b!==undefined){
-    const d=decimalParts(b);
-    if(!d.p)throw new RangeError('分母为零');
-    p*=d.p<0n?-d.q:d.q;q*=abs(d.p);
-  }
+  const {p,q}=decimalRatio(text);
   const mid=rationalWords(p,q,mode==='dd');
   if(p&&!mid.hi)throw new RangeError('十进制数下溢');
   return ball(mid,radius(p*scale-pairUnits(mid)*q,q),mode);
@@ -114,11 +100,37 @@ export function ballSum(op:'+'|'-',a:NumericBall,b:NumericBall,left?:Sum,right?:
 export function ballBinary(op:string,a:NumericBall,b:NumericBall):NumericBall{
   return binary(op,verified(a),verified(b));
 }
+
+// The successor of MAX_VALUE is infinite, a DD splitter can overflow
+// near it, and rounding a subnormal divisor down can produce a false
+// zero. In this rare range use exact dyadic corners. On a box avoiding
+// zero both product and quotient have their extrema at corners.
+function extreme(op:string,a:NumericBall,b:NumericBall){
+  const x=pairUnits(a.mid),y=pairUnits(b.mid),u=units(a.radius),v=units(b.radius);
+  if(op==='/'&&abs(y)<=v)throw new RangeError('除数区间含零或精度不足');
+  function fraction(s:bigint,t:bigint){
+    if(op==='*')return {p:s*t,q:scale*scale};
+    if(op==='/')return {p:t<0n?-s:s,q:abs(t)};
+    return {p:op==='+'?s+t:s-t,q:scale};
+  }
+  const {p,q}=fraction(x,y),mid=rationalWords(p,q,a.mode==='dd');
+  if(p&&!mid.hi)throw new RangeError('数值下溢');
+  const center=pairUnits(mid);
+  let r=0;
+  for(const s of u?[x-u,x+u]:[x])for(const t of v?[y-v,y+v]:[y]){
+    const z=fraction(s,t);
+    r=Math.max(r,radius(z.p*scale-center*z.q,z.q));
+  }
+  return ball(mid,r,a.mode,a.estimate||b.estimate);
+}
+
 function binary(op:string,a:NumericBall,b:NumericBall):NumericBall{
   if(a.mode!==b.mode||!['+','-','*','/'].includes(op))throw new RangeError('数值运算模式不一致');
   const {mode,mid:x}=a,{mid:y}=b;
   const lo=op==='/'?lower(lower(Math.abs(y.hi)-Math.abs(y.lo))-b.radius):1;
-  if(!lo)throw new RangeError('除数区间含零或精度不足');
+  if(!lo||Math.abs(x.hi)>2**995||Math.abs(y.hi)>2**995||
+    op==='*'&&Math.abs(x.hi*y.hi)>2**995||op==='/'&&Math.abs(x.hi/y.hi)>2**995)
+    return extreme(op,a,b);
   const z=mode==='dd'?(op==='+'?ddAdd:op==='-'?ddSub:op==='*'?ddMul:ddDiv)(x,y):
     dd(op==='+'?x.hi+y.hi:op==='-'?x.hi-y.hi:op==='*'?x.hi*y.hi:x.hi/y.hi);
   if((op==='*'||op==='/')&&x.hi&&y.hi&&!z.hi)throw new RangeError('数值下溢');
@@ -153,11 +165,21 @@ function image([lo,hi]:[bigint,bigint],mode:NumericMode,estimate:boolean){
   const center=pairUnits(value)<<extraBits,a=abs(lo-center),b=abs(hi-center);
   return ball(value,radius(a>b?a:b,1n<<extraBits),mode,estimate);
 }
+// One private entry per supported function and mode, independent of
+// object identity. Never share the result or the estimate flag with a
+// caller. Repeated Taylor registers need the same directed image.
+type LastImage={hi:number;lo:number;r:number;value:NumericBall};
+const recent={dd:new Map<string,LastImage>(),f64:new Map<string,LastImage>()};
 export function ballUnary(op:string,input:NumericBall):NumericBall{
   const {mid,radius:r,mode,estimate}=verified(input);
-  const value=image(elementaryRange(op,pairUnits(mid),units(r)),mode,estimate);
-  if(op==='exp'&&!value.mid.hi)throw new RangeError('指数下溢');
-  return value;
+  const cache=recent[mode],{hi,lo}=mid;
+  let entry=cache.get(op);
+  if(!entry||entry.hi!==hi||entry.lo!==lo||entry.r!==r){
+    const value=image(elementaryRange(op,pairUnits(mid),units(r)),mode,false);
+    if(op==='exp'&&!value.mid.hi)throw new RangeError('指数下溢');
+    cache.set(op,entry={hi,lo,r,value});
+  }
+  return ball(entry.value.mid,entry.value.radius,mode,estimate);
 }
 function planar(angle:boolean,x:NumericBall,y:NumericBall){
   const a=verified(x),b=verified(y);
@@ -167,8 +189,13 @@ function planar(angle:boolean,x:NumericBall,y:NumericBall){
 }
 export const ballHypot=(x:NumericBall,y:NumericBall)=>planar(false,x,y);
 export const ballAtan2=(y:NumericBall,x:NumericBall)=>planar(true,x,y);
-export const scalarReplay=()=>fixedReplay(bounds=>{
+function replayImage(bounds:[bigint,bigint]){
   const result=image(bounds,'dd',false);
   if(!result.mid.hi&&(bounds[0]>0n||bounds[1]<0n))throw new RangeError('高精度重算输出下溢');
   return result;
-});
+}
+export const scalarReplay=()=>fixedReplay(replayImage);
+export function integrationReplay(bits:384n|768n|1152n){
+  const tape=fixedReplay(replayImage,bits);
+  return {...tape,words:(hi:number,lo:number)=>tape.dyadic(pairUnits(ball({hi,lo},0,'dd').mid))};
+}

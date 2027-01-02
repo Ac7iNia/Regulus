@@ -68,6 +68,7 @@ const paths={
   grid:'M5 3.5h14a1.5 1.5 0 0 1 1.5 1.5v14a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19V5A1.5 1.5 0 0 1 5 3.5ZM9.2 3.5v17m5.6-17v17M3.5 9.2h17m-17 5.6h17',
   tag:'M4.5 3.5h6.8a1.5 1.5 0 0 1 1.1.4l8.2 8.2a1.5 1.5 0 0 1 0 2.1l-6.4 6.4a1.5 1.5 0 0 1-2.1 0l-8.2-8.2a1.5 1.5 0 0 1-.4-1.1V5a1.5 1.5 0 0 1 1-1.5Zm4 4.5a1 1 0 1 1-2 0 1 1 0 1 1 2 0Z',
   untag:'M20 4 4 20M14.6 6.1l-2.2-2.2a1.5 1.5 0 0 0-1.1-.4H5A1.5 1.5 0 0 0 3.5 5v5.3c0 .4.1.8.4 1.1l1.8 1.8m3.4 3.4 3 3a1.5 1.5 0 0 0 2.1 0l6.4-6.4a1.5 1.5 0 0 0 0-2.1l-2.7-2.7M8.5 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0Z',
+  infinityPlane:'M2.5 14 7 4h14.5L17 14ZM5 9h14M14 2.5 8 15.5M16 19c-2-3.5-5-2.6-5 0s3 3.5 5 0 5-2.6 5 0-3 3.5-5 0Z',
   infinity:'M12 12C9 8 8 7 6 7a5 5 0 0 0 0 10c4 0 8-10 12-10a5 5 0 0 1 0 10c-2 0-3-1-6-5Z',
   sample:'M11.5 2.5 3 16.8l10.8 4.7 7.2-6.7Zm0 0 2.3 19M3 16.8l18-2',
   group:'M4.5 4.5h4a1 1 0 0 1 1 1v3.5a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1Zm0 9.5h4a1 1 0 0 1 1 1v3.5a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V15a1 1 0 0 1 1-1ZM13 5.8h7.5M13 9h4.8M13 15.2h7.5M13 18.4h4.8',
@@ -280,7 +281,7 @@ export function windowIcon(id:string,camera=false):IconName{
     case 'line-space':return 'projective';
     case 'sphere-space':return 'sphereSpace';
     case 'dependencies':return 'dependencies';
-    case 'projective-ball':return 'sphere';
+    case 'projective-ball':return 'infinityPlane';
     default:return camera?'cube':id.startsWith('plane-')?'planeView':'dockView';
   }
 }

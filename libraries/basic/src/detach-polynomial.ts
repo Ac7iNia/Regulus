@@ -1,10 +1,26 @@
 import type {ConstructionDefinition,Equation,GeometryValue,HomogeneousInput,KernelPort} from '@projective3d/contracts';
-import {checkedFrame,constructionLimits,sparseConstructionLimits,guarded,implicitTools,locus,mapTool,parseEquation,registerGeometryTools,surfaceResolution,worldEquation,type ConstructionRegistry} from '@projective3d/library';
+import {checkedFrame,constructionLimits,sparseConstructionLimits,guarded,implicitTools,locus,mapTool,parseEquation,registerGeometryTools,selectedField,surfaceResolution,univariate,worldEquation,type ConstructionRegistry} from '@projective3d/library';
 import {BASIC_IMPORT} from './catalog.ts';
 import {polynomialParameters,resolveParameters} from './dynamic.ts';
 import {algebraicEquationParameters} from './coefficients.ts';
 import {hasFrameSlots} from './frame-values.ts';
 import {quantities} from './quantities.ts';
+
+// A standalone value can reopen in a proper subfield. Include the input
+// generators themselves to check the maps in their original power bases.
+// Never accept proportional forms, changed powers or a display coincidence.
+function sameTerms(source:Equation['terms'],restored:Equation['terms']){
+  return source.length===restored.length&&source.every(({powers,coefficient:a},i)=>{
+    const {powers:q,coefficient:b}=restored[i];
+    if(powers.length!==q.length||!powers.every((v,j)=>v===q[j]))return false;
+    if(a===b)return true;
+    const roots=[a,b].flatMap(s=>Array.from(s.matchAll(/\balg\(extended;([^();]+;[^();]+;[^();]+;)[^();]+\)/g),
+      m=>'alg(extended;'+m[1]+'0,1)'));
+    if(!roots.length)return false;
+    const field=selectedField([a,b,...roots],constructionLimits);
+    return field.zero(univariate.add(field.read(a),field.read(b).map(univariate.negate)));
+  });
+}
 
 // Re-enter the ordinary polynomial tools with an already homogeneous world
 // form. Preserve factors at infinity, signs and exponents, even for a pair
@@ -23,8 +39,7 @@ function localLiteral({terms,degree}:Equation){
     return (c==='1'?'':c==='-1'?'-':scalar+'*')+variables;
   }).join('+').replaceAll('+-','-');
   const roundTrip=parseEquation(expression,undefined,constructionLimits).terms;
-  if(roundTrip.length!==terms.length||roundTrip.some((t,i)=>
-    t.powers.join()!==terms[i].powers.join()||t.coefficient!==terms[i].coefficient))
+  if(!sameTerms(terms,roundTrip))
     throw new Error('无法精确重建齐次方程');
   return expression;
 }
@@ -45,7 +60,7 @@ export function fixedPair(equations:readonly Equation[]){
     const expression=e.sourceChart.affine.map(({powers,coefficient})=>
       ['('+coefficient+')',...powers.flatMap((p,i)=>p?['xyzw'[i]+'^'+p]:[])].join('*')).join('+');
     const check=parseEquation(expression,e.sourceChart.frame,constructionLimits);
-    if(JSON.stringify(worldEquation(check).terms)!==JSON.stringify(e.terms))
+    if(!sameTerms(e.terms,worldEquation(check).terms))
       throw new Error('无法精确重建重心方程');
     return expression;
   });

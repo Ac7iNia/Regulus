@@ -40,6 +40,11 @@ type F={num:P;den:P};
 type Bounds=[Q,Q];
 const min=(a:Q,b:Q)=>compare(a,b)<0n?a:b;
 const max=(a:Q,b:Q)=>compare(a,b)>0n?a:b;
+// Truncated lower bounds, so even a branch decision at the last bit
+// can only exclude a valid overlap, never include a critical point.
+const piLower=literal('3.14159265358979323846264338327950288419716939937510');
+const halfPiLower=times(piLower,fraction(1n,2n));
+const inverses=new Set(['asin','acos','atan','asinh','acosh','atanh']);
 
 // Evaluate a sparse polynomial on the exact dyadic endpoints of a box.
 // Keeping powers together is essential: [-a,a]^2 starts at zero, not -a².
@@ -135,8 +140,54 @@ export function fractions(n:number,box?:readonly B[],divisors?:Set<P>){
   // We need no transcendence assumption: a polynomial identity valid for
   // all values of the atoms remains valid after substituting the functions.
   const atoms:{op:string;argument:F;result:F}[]=[];
+  const unit={num:one,den:one};
+  // A principal inverse may be simplified only on the entire switch
+  // box, with strict inequalities at both ends. Unknown atom bounds
+  // leave a formal expression for the ordinary identity check.
+  function principal(op:string,x:F){
+    if(op==='asinh'||op==='atanh')return true;
+    if(!box?.length)return false;
+    try{
+      const [a,b]=bounds(x.num,box),[c,d]=bounds(x.den,box);
+      if(c[0]<=0n&&d[0]>=0n)return false;
+      const endpoints=[divide(a,c),divide(a,d),divide(b,c),divide(b,d)];
+      const lo=endpoints.reduce(min),hi=endpoints.reduce(max);
+      if(op==='acosh')return lo[0]>0n;
+      if(op==='acos')return lo[0]>0n&&compare(hi,piLower)<0n;
+      return compare(lo,negate(halfPiLower))>0n&&compare(hi,halfPiLower)<0n;
+    }catch(error){
+      if(!(error instanceof RangeError))throw error;
+      return false;
+    }
+  }
+  function composed(op:string,arg:F):F|undefined{
+    const quotient=op==='atan'||op==='atanh';
+    const outer=op==='atan'?'sin':op==='atanh'?'sinh':op.slice(1);
+    for(const atom of atoms){
+      const x=atom.argument,y=atom.result;
+      if(inverses.has(op)&&atom.op===outer){
+        if(quotient){
+          const cos=atoms.find(c=>c.op===(op==='atan'?'cos':'cosh')&&same(c.argument,x));
+          if(!cos||!same(mul(arg,cos.result),y))continue;
+        }else if(!same(arg,y))continue;
+        if(principal(op,x))return x;
+        if(op==='acosh'&&principal(op,neg(x)))return neg(x);
+      }
+      if(!inverses.has(atom.op)||!same(arg,y))continue;
+      const square=mul(x,x);
+      if(atom.op==='asin'&&op==='sin'||atom.op==='acos'&&op==='cos'||
+        atom.op==='asinh'&&op==='sinh'||atom.op==='acosh'&&op==='cosh')return x;
+      if(atom.op==='asin'&&op==='cos'||atom.op==='acos'&&op==='sin')return elementary('sqrt',add(unit,neg(square)));
+      if(atom.op==='asinh'&&op==='cosh')return elementary('sqrt',add(unit,square));
+      if(atom.op==='acosh'&&op==='sinh')return elementary('sqrt',add(square,neg(unit)));
+      if(atom.op==='atan'&&(op==='sin'||op==='cos')||atom.op==='atanh'&&(op==='sinh'||op==='cosh')){
+        const root=elementary('sqrt',add(unit,atom.op==='atan'?square:neg(square)));
+        return mul(op.startsWith('s')?x:unit,{num:root.den,den:root.num});
+      }
+    }
+  }
   function elementary(op:string,argument:F):F{
-    if(!box||!['sqrt','exp','log','sin','cos','sinh','cosh','pi','e'].includes(op))
+    if(!box||!inverses.has(op)&&!['sqrt','exp','log','sin','cos','sinh','cosh','pi','e'].includes(op))
       throw new RangeError('无法验证换图函数恒等式');
     for(const atom of atoms){
       if(op===atom.op&&same(argument,atom.argument))return atom.result;
@@ -147,7 +198,17 @@ export function fractions(n:number,box?:readonly B[],divisors?:Set<P>){
       if((op==='exp'&&atom.op==='log'||op==='log'&&atom.op==='exp')&&same(argument,atom.result))
         return atom.argument;
     }
+    if(inverses.has(op)||['sin','cos','sinh','cosh'].includes(op)){
+      const value=composed(op,argument);
+      if(value)return value;
+    }
     if(op==='sqrt'){
+      // The lowered inverse tape also contains the derivative root, e.g.
+      // sqrt(1-sin(u)^2). A square relation alone cannot determine its sign.
+      for(const a of atoms)if(['sin','cos','sinh','cosh'].includes(a.op)&&same(argument,mul(a.result,a.result))){
+        if(a.op==='cosh'||principal(a.op==='sin'?'acos':a.op==='sinh'?'acosh':'asin',a.argument))return a.result;
+        if(a.op==='sinh'&&principal('acosh',neg(a.argument)))return neg(a.result);
+      }
       // sqrt(p/q) = |sqrt(p*q)/q|. Determine the sign from a strict
       // enclosure at this switch, not from the approximate midpoint.
       const root=rootPolynomial(ring,product(argument.num,argument.den));
@@ -198,7 +259,7 @@ export function fractions(n:number,box?:readonly B[],divisors?:Set<P>){
     return program.results.map(i=>out[i]);
   }
   const value=(x:DD)=>scalar(plus(dyadic(x.hi),dyadic(x.lo)));
-  return {variables,zero,evaluate,same,mul,add,value,ring};
+  return {variables,zero,evaluate,same,mul,add,value,ring,atoms};
 }
 
 // Resolve a comparison only if the entire box selects the same branch.

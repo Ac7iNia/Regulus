@@ -1,3 +1,4 @@
+import {keepGeneratedSelection} from './dragSelection';
 import {compositeRole} from '@projective3d/document';
 import {DetailQueue,ViewDetail} from './viewDetail.ts';
 import {TraceMotion} from './traceMotion.ts';
@@ -95,11 +96,12 @@ export function useMathSession(workspace:WorkspaceModel){
   // Parameter-only moves in an ordinary drawing do not change names,
   // bindings or the command UI. Deliver the coherent revision to every
   // plane and camera directly. Decorated views still use full composition.
+  const preserveSelectionOnDrag=useEffectEvent((id:string)=>keepGeneratedSelection(state.definitions,workspace.selected,id));
   const deliverPlane=useEffectEvent((next:SessionState)=>{
     if(!dragging||!ready||workspace.projectiveBall||workspace.dependencies||workspace.lineSpace||
        workspace.sphereSpace||workspace.algebra||workspace.isolation||workspace.section.draft||
        workspace.previewStyle||workspace.locks.size||workspace.bary.size||
-       workspace.pinId||next.canvasWidgets?.length||next.pageTexts?.length||next.frameId||
+       workspace.pinId||workspace.selected&&inspected?.kind!=='point'||next.canvasWidgets?.length||next.pageTexts?.length||next.frameId||
        next.definitions.length!==state.definitions.length||next.snapshot.revision<=state.snapshot.revision||
        next.definitions.some(d=>next.results.get(d.id)?.status!==state.results.get(d.id)?.status))return false;
     if(!scene.planeMotion.publish(next))return false;
@@ -320,7 +322,7 @@ export function useMathSession(workspace:WorkspaceModel){
       orientation:matrix=>orientCompass(compass.current,matrix),
       labelContent,
       labelMove,rename:renameAtLabel,
-      mode:id=>modes.current.get(id)??'horizontal',select,toggle,toolActive:()=>toolPicks.active||!!handlers.current(id)?.slot.draft.tool,
+      mode:id=>modes.current.get(id)??'horizontal',select,toggle,preserveSelectionOnDrag,toolActive:()=>toolPicks.active||!!handlers.current(id)?.slot.draft.tool,
       pointer:(s,c,alt=false)=>{
         if(toolPicks.active){
           const key=s.hit?.id;

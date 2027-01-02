@@ -2,6 +2,7 @@ import type {Equation,ExactComplexInput as Z,GeometryValue,KernelPort} from '@pr
 import {coefficient,compute,geometryRequest,univariate as poly,withRingBudget,type Ring,type Rational as Q} from '@projective3d/library';
 import {chartLines} from './fano-lines.ts';
 import {certifiedLineFamily} from './classic-lines.ts';
+import {familyFiber} from './fano-family-fiber.ts';
 import {axes,localCoordinates,pair,rational} from './singular-polynomial.ts';
 
 // A pencil of transversals in a plane gives an algebraic correspondence
@@ -24,7 +25,7 @@ function incidence(kernel:KernelPort,e:Equation,line:GeometryValue){
   // The chart line is spanned by (1,0,a,c) and (0,1,b,d) in the
   // order i,j,k,l. Expand its wedge with the given line, retaining
   // the quadratic minor. In particular, coincident lines are incident.
-  return (r:Ring,i:number,j:number,k:number,l:number)=>{
+  function equation(r:Ring,i:number,j:number,k:number,l:number){
     const row=r.scalar(q[k][l]);
     r.append(row,[1,0,0,0],poly.negate(q[i][l]));
     r.append(row,[0,1,0,0],poly.negate(q[j][l]));
@@ -33,7 +34,8 @@ function incidence(kernel:KernelPort,e:Equation,line:GeometryValue){
     r.append(row,[1,0,0,1],q[i][j]);
     r.append(row,[0,1,1,0],poly.negate(q[i][j]));
     return row;
-  };
+  }
+  return {equation,q};
 }
 
 export function fanoFiber(kernel:KernelPort,e:Equation,lines:readonly GeometryValue[]){
@@ -45,7 +47,8 @@ export function fanoFiber(kernel:KernelPort,e:Equation,lines:readonly GeometryVa
       throw new Error('直线族纤维需要非零的有理齐次曲面');
     if(e.degree>63)throw new Error('直线族纤维的坐标片次数超出预算');
     const conditions=lines.map(l=>incidence(kernel,e,l));
-    const members=chartLines(kernel,e,(r,i,j,k,l)=>conditions.map(c=>c(r,i,j,k,l)));
+    const members=familyFiber(kernel,e,conditions.map(c=>c.q))??
+      chartLines(kernel,e,(r,i,j,k,l)=>conditions.map(c=>c.equation(r,i,j,k,l)));
     const result=certifiedLineFamily(kernel,e,members,'local');
     if(result.status!=='valid')return result;
     // Check incidence independently after the change to world coordinates,

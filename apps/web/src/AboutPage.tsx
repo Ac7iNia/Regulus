@@ -1,8 +1,9 @@
 import {Icon,REGULUS_EMBLEM_LINES} from './Icon';
+import manifest from '../package.json';
 
 export const ABOUT_INFO={
   name:'Regulus',
-  version:'v0.2.0',
+  version:`v${manifest.version}`,
   author:'Versin.',
   homepage:'https://ac7inia.github.io/',
   github:'https://github.com/Ac7iNia/Regulus',

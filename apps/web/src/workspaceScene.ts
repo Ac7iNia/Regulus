@@ -30,6 +30,35 @@ function sameProjection(a?:SurfaceFocus,b?:SurfaceFocus){
     (a?.clip===b?.clip||!!a?.clip&&!!b?.clip&&a.clip.every((x,i)=>x===b.clip![i]));
 }
 
+function sameList<T>(a:readonly T[]|undefined,b:readonly T[]|undefined,equal:(x:T,y:T)=>boolean=Object.is){
+  if(a===b)return true;
+  if(!a||!b||a.length!==b.length)return false;
+  for(let i=0;i<a.length;i++)if(!equal(a[i],b[i]))return false;
+  return true;
+}
+
+// Pending worker requests can reapply labels, locks and barycentric controls
+// to the same immutable snapshot. Compare just those decorations by value.
+// Every other field, including all mesh and guide arrays, must retain identity.
+function sameFields<T extends object>(a:T,b:T,...decorations:(keyof T)[]){
+  if(a===b)return true;
+  const keys=Object.keys(a) as (keyof T)[];
+  return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&
+    (Object.is(a[k],b[k])||decorations.includes(k)));
+}
+
+function samePoint(a:DisplayPoint,b:DisplayPoint){
+  if(a===b)return true;
+  const x=a.bary,y=b.bary;
+  return sameFields(a,b,'bary')&&(x===y||!!x&&!!y&&sameFields(x,y,'weights','labels','vertices')&&
+    sameList(x.weights,y.weights)&&sameList(x.labels,y.labels)&&sameList(x.vertices,y.vertices));
+}
+
+function sameDrawing(a:DisplaySnapshot,b:DisplaySnapshot){
+  return a===b||a.revision===b.revision&&sameFields(a,b,'points','labels')&&
+    sameList(a.points,b.points,samePoint)&&sameList(a.labels,b.labels,sameFields);
+}
+
 // A view is constructed with the current snapshot. Keep only the latest
 // immutable drawing and transient interactions, never a camera or GPU cache.
 export class WorkspaceScene{
@@ -284,12 +313,12 @@ export class WorkspaceScene{
     const previous=this.drafts;
     this.drafts=drafts;
     const live=this.planeMotion.read();
-    if(snapshot&&snapshot!==this.snapshot&&(!live||snapshot.revision>=live.snapshot.revision)){
+    if(snapshot&&(!live||snapshot.revision>=live.snapshot.revision)&&!sameDrawing(snapshot,this.snapshot)){
       this.setSnapshot(snapshot);
       return;
     }
     for(const [key,view] of this.views){
-      if(previous.get(key)!==drafts.get(key))view.setSnapshot(this.viewSnapshot(key));
+      if(!sameList(previous.get(key),drafts.get(key),samePoint))view.setSnapshot(this.viewSnapshot(key));
     }
   }
   connect(key:string,view:Viewport){
@@ -304,7 +333,9 @@ export class WorkspaceScene{
     if(this.darkCanvas)view.setDarkCanvas(true);
     if(this.stylePreview)view.setStylePreview(true);
     this.syncSelection(key,view);
-    if(this.picked.length||this.viewPicks.get(key)?.length)this.syncPicks(key,view);
+    // Equality checks below apply only after this camera has received
+    // its initial state. A reattached view may still show an old pick.
+    this.syncPicks(key,view);
     if(this.cayley.has(key))this.syncCayley(key,view);
     this.syncMarkers(key,view,true);
     const generators=this.generators.get(key);
@@ -342,11 +373,14 @@ export class WorkspaceScene{
   }
   private syncPicks(key:string,view:Viewport){
     const inputs=this.viewPicks.get(key);
-    view.setConstructionSelection(inputs?.length?[...this.picked,...inputs]:this.picked);
+    view.setConstructionSelection?.(inputs?.length?[...this.picked,...inputs]:this.picked);
   }
   setConstructionSelection(ids:readonly string[],local:ReadonlyMap<string,readonly string[]>=new Map()){
+    const changed=!sameList(this.picked,ids),previous=this.viewPicks;
     this.picked=ids;this.viewPicks=local;
-    for(const [key,view] of this.views)this.syncPicks(key,view);
+    for(const [key,view] of this.views){
+      if(changed||!sameList(previous.get(key)??[],local.get(key)??[]))this.syncPicks(key,view);
+    }
   }
   // An explicitly requested eighth point stays visible even when the pointer
   // is still over the seventh label or the object tree. Never share it with
@@ -468,10 +502,20 @@ export class WorkspaceScene{
     for(const [key,view] of this.views)this.syncMarkers(key,view);
   }
   setViewMarkers(markers:ReadonlyMap<string,Markers>){
-    if(markers.size===0&&this.viewMarkers?.size===0)return;
+    // Slider edits send one entry per camera even when there are no
+    // ideal points. An empty entry has no picker to install. Keep our
+    // own membership snapshot so callers may reuse the same map.
+    const next=new Map<string,Markers>();
+    for(const [key,args] of markers)if(args[0].length)next.set(key,args);
+    const previous=this.viewMarkers,shared=this.markers;
     this.markers=noMarkers;
-    this.viewMarkers=markers;
-    for(const [key,view] of this.views)this.syncMarkers(key,view);
+    this.viewMarkers=next;
+    if(!next.size&&!previous?.size&&shared===noMarkers)return;
+    for(const [key,view] of this.views){
+      // A visible row may have a new callback even if its text is
+      // unchanged. Clear a departed row once, including shared rows.
+      if(!previous||previous.has(key)||next.has(key))this.syncMarkers(key,view);
+    }
   }
   setViewGenerators(next:ReadonlyMap<string,Generators>){
     for(const [key,view] of this.views){

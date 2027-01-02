@@ -1,10 +1,11 @@
 import type {ConstructionResult,Equation,FamilyMember,GeometryValue,HomogeneousInput,KernelPort} from '@projective3d/contracts';
 import {coefficient,compute,factorForm,geometryRequest,Ring,times,univariate as poly,withRingBudget,
   type FormFactors,type Rational} from '@projective3d/library';
-import {pluckerFamily} from './classic-lines.ts';
+import {certifiedLineFamily,pluckerFamily} from './classic-lines.ts';
+import {ruledSupport,type RuledSupport} from './fano-correspondence.ts';
 import {fanoLocalLength} from './fano-local.ts';
 import {axes,FormArithmetic,localCoordinates,pair,polynomial,rational} from './singular-polynomial.ts';
-import {zero} from './projective/dynamics-linear.ts';
+import {Linear,zero} from './projective/dynamics-linear.ts';
 
 type Factor=FormFactors['factors'][number];
 type Solver=(equation:Equation)=>ConstructionResult;
@@ -136,7 +137,7 @@ function memberships(kernel:KernelPort,member:FamilyMember,factors:Factor[]){
   return {contained,points:[u,v]};
 }
 
-export function fanoParts(kernel:KernelPort,source:Equation,factors:Factor[],solve:Solver){
+export function fanoParts(kernel:KernelPort,source:Equation,factors:Factor[],solve:Solver,includeRuled=false){
   const rows:Row[]=[],members:FamilyMember[]=[];
   function add(row:Row){
     const [a,b,c,n,l]=row;
@@ -148,11 +149,30 @@ export function fanoParts(kernel:KernelPort,source:Equation,factors:Factor[],sol
   const families=factors.filter(f=>f.equation.degree<3);
   const finite=factors.filter(f=>f.equation.degree>=3);
   for(const f of families)add(positive(f));
+  const moving=new Map<Factor,RuledSupport>();
+  if(includeRuled)for(const f of finite){
+    const h=ruledSupport(f.equation);
+    if(!h)continue;
+    const {multiplicity:m,equation:e}=f;
+    // In the associated graded ring of the transverse ideal I, a
+    // general restriction has three independent linear coefficients
+    // times a fixed binary form. On a cone I=(a,b,c²), with c the
+    // tangent velocity. Mod I² the extra cubic term is u*c*c²*t³.
+    // Multiplication by 1-u*c*t over R/I (c²=0) removes it and gives
+    // an invertible triangular change of the other three coefficients.
+    // For a square, the five quadratic coefficients span degree two
+    // except one direction and generate all cubics. No higher jets can
+    // alter the length 1+3+1, times the original transverse length.
+    if(m>2)throw new Error('重复直纹因子的泛点局部长未决');
+    moving.set(f,h);
+    add([1,e.degree,m,1,h.generic*powerLength(2,m)]);
+  }
   // Establish finiteness of every residual factor before computing
   // local rings. This also keeps the chart solver's downstream reserve
   // available for the remaining factors.
   const supports=finite.map(f=>{
-    const result=solve(f.equation);
+    const h=moving.get(f);
+    const result=h?certifiedLineFamily(kernel,f.equation,h.isolated,'local'):solve(f.equation);
     if(result.status!=='valid')throw new Error(result.reason);
     const lines=result.value.lineFamily;
     if(!lines?.enumerated||lines.dimension>0||result.value.fanoSupport)
@@ -162,16 +182,24 @@ export function fanoParts(kernel:KernelPort,source:Equation,factors:Factor[],sol
   for(const {f,lines} of supports){
     const {equation:e,multiplicity:m}=f;
     const generalPower=e.degree>3&&m>1;
-    const scale=lines.members.length&&!generalPower?powerLength(e.degree,m):1;
+    const scale=lines.members.length&&!generalPower&&!moving.has(f)?powerLength(e.degree,m):1;
     for(const member of lines.members){
       let mixed=false,multiplicity=member.multiplicity*scale;
-      if(factors.length>1||generalPower){
+      if(factors.length>1||generalPower||moving.has(f)){
         const {contained,points}=memberships(kernel,member,factors);
         if(families.some(contained))continue;
         const owners=finite.filter(g=>g===f||contained(g));
+        // A line on a ruled factor can itself be isolated. Compare
+        // against *all* exceptional lines of each owner before dropping
+        // the member. A transverse intersection with a ruling is harmless.
+        if(owners.some(g=>{
+          const h=moving.get(g);
+          return g!==f&&h&&!h.isolated.some(({u,v})=>new Linear(kernel).rank([u,v,...points])===2);
+        }))continue;
         if(owners[0]!==f)continue;
         mixed=owners.length>1;
-        if(mixed||generalPower)multiplicity=fanoLocalLength(kernel,source,points);
+        if(mixed||generalPower||moving.get(f)?.isolated.some(l=>!l.multiplicity))
+          multiplicity=fanoLocalLength(kernel,source,points);
       }
       add([0,mixed?0:e.degree,mixed?0:m,1,multiplicity]);
       members.push({...member,multiplicity});
@@ -185,7 +213,7 @@ export function componentResult(kernel:KernelPort,e:Equation,table:boolean,solve
   return withRingBudget(()=>{
     const factors=fanoFactors(e);
     if(!factors)throw new Error('曲面因子尚未完整分解, 不能认证直线分量');
-    const {rows,members}=fanoParts(kernel,e,factors,solve);
+    const {rows,members}=fanoParts(kernel,e,factors,solve,true);
     if(!table)return pluckerFamily(kernel,members);
     if(!rows.length)throw new Error('曲面的直线支撑为空, 没有可列出的分量');
     const entries=rows.map(row=>row.map(String));

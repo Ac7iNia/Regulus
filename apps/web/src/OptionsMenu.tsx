@@ -10,7 +10,7 @@ import {palettes,usePalette,type PaletteName} from './swatches';
 import {ColorField,StyleControls,styleFields} from './StyleControls';
 import {compactQuery} from './workspaceLayout';
 import {ToolManagement,type ToolManagementProps} from './ToolManagement';
-import {AboutPage} from './AboutPage';
+import {ABOUT_INFO,AboutPage} from './AboutPage';
 import './optionsMenu.css';
 
 type Props={
@@ -87,7 +87,7 @@ export function preferenceResults(search:string,adapter:string){
   const precision=matches('数值精度 近似值 显示精度 有效数字 位数 计算精度 标准 严格要求高精度 数域超限时允许数值作图 f64 dd ode 求解器 自动 dopri5(4) dop853 taylor-ad');
   const palette=matches('常用颜色 色板 默认颜色 调色板 预设 配色 全局样式 霓虹 清新 复古 基础 自定义');
   const tools=matches('工具 工具库 自定义 个人 新建 安装 导入 导出 重载 分组 调用名 别名 显示名称 文字说明 手绘图标');
-  const about=matches('软件信息 关于 版本 regulus projective3d v0.2.0 作者 versin. 个人主页 ac7inia github 仓库 链接 问题反馈 软件许可 开源协议 polyform noncommercial 文件格式 rgl');
+  const about=matches(`软件信息 关于 版本 regulus projective3d ${ABOUT_INFO.version} 作者 versin. 个人主页 ac7inia github 仓库 链接 问题反馈 软件许可 开源协议 polyform noncommercial 文件格式 rgl`);
   const available={style:styleLabels||palette||presets.length>0,space:cursor||centers||labels||projection||region||device,precision,tools,about};
   return {presets,palette,cursor,centers,labels,styleLabels,projection,region,device,about,tabs:tabs.filter(tab=>available[tab.id])};
 }

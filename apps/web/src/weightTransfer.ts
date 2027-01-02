@@ -39,7 +39,7 @@ export function packWeightReply(reply:EvaluationReply):Packet{
     const e=r.value.equations[0],lift=packWeightLift(e);
     if(!lift)return row;
     let equations;
-    if(!lift.denseWorld)try{
+    if(!lift.denseWorld&&!lift.spatialPower)try{
       const world=worldEquation(e);
       if(world.terms.length*4<lift.termCount)equations=[world];
     }catch{/* A compact affine lift needs no world expansion. */}

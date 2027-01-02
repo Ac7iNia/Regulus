@@ -13,6 +13,8 @@ import {algebraicQuotient,residueProduct} from './selected-quotient.ts';
 import {certificateParts,extendedPrefix,extensionProduct,selectedInterval} from './roots.ts';
 import {extendedSign,joinedGenerators} from './selected-join.ts';
 import {selectedFactor} from './selected-factor.ts';
+import {onePowerFamily,selectedValues} from './selected-value.ts';
+import {intersectionCertificate} from './selected-basis.ts';
 import {encodeSelected} from './selected-content.ts';
 import {sectionPreview} from './surface-preview.ts';
 import {atom,boundedSign,powerBounds,rational,RadicalField,SelectedField} from './selected-field.ts';
@@ -31,10 +33,20 @@ export const isAlgebraicEquation=(e:Equation)=>hasAlgebraicFrame(e)||(liftTerms(
 type Generator={f:Poly;interval:Interval};
 type VerifiedField=Generator&{atoms:Map<string,Poly>;bounds?:ReturnType<typeof powerBounds>};
 const verifiedFields=new Map<string,VerifiedField>();
+const clonePoly=(p:Poly)=>p.map(([n,d]):Q=>[n,d]);
 function copyField({f,interval,atoms}:VerifiedField){
-  const copy=(p:Poly)=>p.map(([n,d]):Q=>[n,d]);
-  return {f:copy(f),interval:[[...interval[0]],[...interval[1]]] as Interval,
-    atoms:new Map([...atoms].map(([s,p])=>[s,copy(p)]))};
+  return {f:clonePoly(f),interval:[[...interval[0]],[...interval[1]]] as Interval,
+    atoms:new Map([...atoms].map(([s,p])=>[s,clonePoly(p)]))};
+}
+// All coefficients of one conjugate use the same defining polynomial
+// and open interval. Keep that proof separate from the coordinate map.
+// Neither the caller's arrays nor reduced coordinates enter the cache.
+type VerifiedRoot=Generator&{original:Poly};
+const verifiedRoots=new Map<string,VerifiedRoot>();
+function cloneRoot({original,f,interval}:VerifiedRoot):VerifiedRoot{
+  const copy=clonePoly(f);
+  return {original:original===f?copy:clonePoly(original),f:copy,
+    interval:[[...interval[0]],[...interval[1]]]};
 }
 function generator(source:string){
   const sqrt=source.startsWith('sqrt(');
@@ -50,18 +62,34 @@ function generator(source:string){
     if(extended&&v.some(x=>x>=1n<<8192n||x<=-(1n<<8192n)))throw new Error('代数根系数位长超过预算');
     return v;
   };
+  if(!sqrt&&!map)throw new Error('系数的代数根隔离区间无效');
+  const prefix=sqrt?'':source.slice(0,source.lastIndexOf(';')+1);
+  const key=prefix.length<=8192?prefix:'';
+  const known=key&&verifiedRoots.get(key);
+  const {original,f,interval}=known?cloneRoot(known):isolateGenerator(polynomial,lo,hi,sqrt,extended,limit,read);
+  const coordinates=sqrt?[zero,one]:trim(map.split(',').map(read));
+  const residue=divRem(coordinates,original).r;
+  const overBudget=(v:Poly)=>v.some(q=>q.some(x=>x>=1n<<8192n||x<=-(1n<<8192n)));
+  if(extended&&overBudget(residue))throw new Error('代数根系数位长超过预算');
+  const value=f.length<original.length?divRem(residue,f).r:residue;
+  if(extended&&value!==residue&&overBudget(value))
+    throw new Error('代数根系数位长超过预算');
+  if(key&&!known){
+    if(verifiedRoots.size>=16)verifiedRoots.delete(verifiedRoots.keys().next().value!);
+    verifiedRoots.set(key,cloneRoot({original,f,interval}));
+  }
+  return {f,interval,residue:value};
+}
+
+function isolateGenerator(polynomial:string,lo:string,hi:string,sqrt:boolean,extended:boolean,limit:number,
+  read:(s:string)=>Q):VerifiedRoot{
   const modulus=sqrt?[negate(read(polynomial)),zero,one]:trim(polynomial.split(',').map(read));
   if(modulus.length<2||modulus.length>limit+1)throw new Error('系数单个代数根次数须为 1 至 '+limit);
   if(extended){
     const original=scale(modulus,divide(one,modulus.at(-1)!));
     const interval=selectedInterval(original,read(lo),read(hi));
-    const residue=divRem(trim(map.split(',').map(read)),original).r;
-    const overBudget=(v:Poly)=>v.some(q=>q.some(x=>x>=1n<<8192n||x<=-(1n<<8192n)));
-    if(overBudget(residue))throw new Error('代数根系数位长超过预算');
     const f=selectedFactor(original,interval);
-    const value=f.length<original.length?divRem(residue,f).r:residue;
-    if(overBudget(value))throw new Error('代数根系数位长超过预算');
-    return {f,interval,residue:value};
+    return {original,f,interval};
   }
   if(sqrt&&modulus[0][0]>0n)throw new Error('根式系数不是实数');
   const f=squareFree(modulus);
@@ -73,11 +101,8 @@ function generator(source:string){
   const intervals=decompose(f).roots.map(r=>r.interval);
   const selected=sqrt?intervals.slice(-1):intervals.filter(i=>
     signAtRoot(f,i,[negate(read(lo)),one])>0n&&signAtRoot(f,i,[negate(read(hi)),one])<0n);
-  if(selected.length!==1||!sqrt&&!map)throw new Error('系数的代数根隔离区间无效');
-  const interval=selected[0];
-  const residue=sqrt?[zero,one]:trim(map.split(',').map(read));
-  if(residue.length>37)throw new Error('代数系数表达式过长');
-  return {f,interval,residue:divRem(residue,f).r};
+  if(selected.length!==1)throw new Error('系数的代数根隔离区间无效');
+  return {original:f,f,interval:selected[0]};
 }
 
 // Work in Q[a] at ONE specified real root. The polynomial defining a
@@ -96,6 +121,11 @@ export class CoefficientField extends SelectedField{
     return this.bounds=bounds.map(([l,h])=>[l,h] as const);
   }
   get dimension(){return this.f.length-1;}
+  /** Prove Q(left) intersect Q(right) and Q(left,right) for two elements
+   * already represented in this field. All polynomial maps are ascending. */
+  intersectionCertificate(left:string,right:string){
+    return intersectionCertificate(this.f,this.interval,this.read(left),this.read(right));
+  }
   constructor(expressions:readonly string[]){
     super();
     this.extended=expressions.some(s=>s.includes('alg('+extendedPrefix));
@@ -122,15 +152,35 @@ export class CoefficientField extends SelectedField{
       const key=f.map(encode).join()+':'+interval.map(encode).join();
       if(!indices.has(key)){
         dimension*=f.length-1;
-        if(indices.size&&(indices.size>=5||dimension>18&&!this.extended))
+        if(indices.size&&!this.extended&&(indices.size>=5||dimension>18))
           throw new Error('一般系数合域扩张超过 18 次消元预算');
         indices.set(key,generators.length);generators.push({f,interval});
       }
       atoms.set(source,{index:indices.get(key)!,residue});
     }
     if(!generators.length)throw new Error('缺少可识别的代数系数');
-    const primitive=generators.length===1?{...generators[0],maps:[[zero,one]]}:
-      this.extended?joinedGenerators(generators):primitiveElement(generators);
+    if(generators.length>5&&(![...atoms.keys()].every(s=>s.startsWith('alg('+extendedPrefix))||
+      !onePowerFamily(generators)))
+      throw new Error('一般系数合域扩张超过 18 次消元预算');
+    const join=(fields:Generator[])=>fields.length===1?{...fields[0],maps:[[zero,one]]}:
+      this.extended?joinedGenerators(fields):primitiveElement(fields);
+    let primitive:ReturnType<typeof join>|undefined;
+    if(this.extended&&generators.some(g=>g.f.length>=5)){
+      const fields=generators.slice(),coordinates=new Map<{residue:Poly},Poly>();
+      generators.forEach((g,i)=>{
+        const group=[...atoms].filter(([,a])=>a.index===i);
+        if(group.some(([s])=>!s.startsWith('alg('+extendedPrefix)))return;
+        const compact=selectedValues(g,group.map(([,a])=>a.residue));
+        if(!compact)return;
+        fields[i]={f:compact.f,interval:compact.interval};
+        group.forEach(([,a],j)=>coordinates.set(a,compact.maps[j]));
+      });
+      if(coordinates.size)try{
+        primitive=join(fields);
+        for(const [a,p] of coordinates)a.residue=p;
+      }catch{/* The original charts may still admit a certified join. */}
+    }
+    primitive??=join(generators);
     this.f=primitive.f;this.interval=primitive.interval;
     for(const [source,{index,residue}] of atoms){
       const v=generators.length===1?residue:
@@ -432,10 +482,10 @@ function parseAlgebraic(source:string,input:string,frame?:readonly HomogeneousIn
   return {degree,frame,terms:terms.map(({powers,value})=>({powers,coefficient:field.encode(value)}))};
 }
 
-export function parseEquation(input:string,frame?:readonly HomogeneousInput[],limits?:Partial<PolynomialLimits>):Equation{
+export function equationSource(input:string,frame?:readonly HomogeneousInput[]){
   // Protect exact scalar encodings from the coordinate alias parser and
   // implicit multiplication. Algebraic atoms are restored before parsing.
-  const original=input,atoms:string[]=[];
+  const atoms:string[]=[];
   if(input.includes('#')||input.length>mathLimits.expanded)throw new Error('方程含不支持的字符或超过长度限制');
   input=input.replace(atom,s=>{atoms.push(s);return '('+(atoms.length-1)+'#)';});
   // Retain the legacy barycentric aliases only in a tetrahedral frame.
@@ -448,8 +498,12 @@ export function parseEquation(input:string,frame?:readonly HomogeneousInput[],li
   if(parts.length>2||parts.some(p=>!p.trim()))throw new Error('每个隐式方程只能有一个等号且两边不能为空');
   const source=parts.length===1?parts[0]:'('+parts[0]+')-('+parts[1]+')';
   const expanded=source.replace(/([0-9a-zA-Z)])(?=[a-zA-Z(])/g,'$1*');
-  if(atoms.length)return parseAlgebraic(expanded.replace(/\((\d+)#\)/g,(_,n)=>atoms[Number(n)]),original,frame,limits);
-  const terms=limits?parseBudgetedTerms(expanded,[...'xyzw'],limits):parseTerms(expanded,[...'xyzw']);
+  return {source:expanded.replace(/\((\d+)#\)/g,(_,n)=>atoms[Number(n)]),algebraic:!!atoms.length};
+}
+export function parseEquation(input:string,frame?:readonly HomogeneousInput[],limits?:Partial<PolynomialLimits>):Equation{
+  const {source,algebraic}=equationSource(input,frame);
+  if(algebraic)return parseAlgebraic(source,input,frame,limits);
+  const terms=limits?parseBudgetedTerms(source,[...'xyzw'],limits):parseTerms(source,[...'xyzw']);
   const result=homogenize(terms,frame?'tetrahedron':'world',
     frame?(degree,affine)=>fromWeightChart(degree,affine,frame):undefined);
   return 'sourceChart' in result?result:Object.assign(result,{frame});

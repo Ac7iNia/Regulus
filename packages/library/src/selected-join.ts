@@ -1,12 +1,19 @@
 import {mathLimits} from '@projective3d/contracts';
 import {fraction,gcd,plus,times,type Rational as Q} from './polynomial.ts';
-import {add,common,compare,difference,divide,divRem,encode,negate,one,scale,selectedInterval,trim,valueAt,zero,type Interval,type Poly} from './roots.ts';
+import {add,common,compare,difference,divide,divRem,encode,extensionProduct,negate,one,scale,selectedInterval,trim,valueAt,zero,type Interval,type Poly} from './roots.ts';
 import {interpolationQuotient,residueProduct} from './selected-quotient.ts';
 import {encodeSelected} from './selected-content.ts';
 import {rationalImage} from './selected-relation.ts';
-import {incompatibleImage} from './selected-dense-image.ts';
+import {incompatibleImage,relationRow} from './selected-dense-image.ts';
+import {localPair} from './selected-local-image.ts';
 import {boundedSign,powerBounds} from './selected-field.ts';
 import {separationCandidates,stride,validateRoots,type Axis,type ExtendedRoot,type Separation} from './selected-separation.ts';
+import {diagonalSign,ratioPair,ratioProjection} from './selected-ratio.ts';
+import {intersectionMethods} from './selected-intersection.ts';
+import {fibrePair} from './selected-fibres.ts';
+import {componentProjection,selectedComponent,selectedRatioComponent} from './selected-component.ts';
+import {shiftedProducts} from './selected-shifted-product.ts';
+import {radicalSums} from './selected-radical-sum.ts';
 import {signAtRoot} from './research-finite.ts';
 
 type Generator={f:Poly;interval:Interval};
@@ -73,7 +80,7 @@ function powerPair(a:Generator,b:Generator){
 }
 
 // Newton sums of all roots, followed by the inverse Newton recurrence.
-function sums(f:Poly,n:number){
+export function sums(f:Poly,n:number){
   const m=f.length-1,s=[integer(m)];
   for(let k=1;k<=n;k++){
     let v=zero;
@@ -82,7 +89,7 @@ function sums(f:Poly,n:number){
   }
   return s;
 }
-function fromSums(s:Poly){
+export function fromSums(s:Poly){
   const n=s.length-1,f=monomial(n,one);
   for(let k=1;k<=n;k++){
     let v=zero;
@@ -125,6 +132,14 @@ function verifiedBounds(f:Poly,interval:Interval,bits:bigint){
   return values;
 }
 function verifies({f,interval}:Generator,map:Poly,g:Generator){
+  // A wrong sparse proposal can have a large exponent in a dense
+  // chart. As in the kernel, disjoint enclosures reject it cheaply.
+  if(f.length>65&&map.length<=f.length&&map.filter(([x])=>x).length<=8){
+    const bounds=verifiedBounds(f,interval,128n);
+    const [lo,hi]=g.interval;
+    if((boundedSign(add(map,[negate(lo)]),bounds)??0n)<0n||
+      (boundedSign(add(map,[negate(hi)]),bounds)??0n)>0n)return false;
+  }
   let p:Poly=[];
   for(let i=g.f.length-1;i>=0;i--){
     // Horner's constant term is the only coefficient that changes here.
@@ -237,12 +252,13 @@ export function pairProductProjection(f:Poly,source=f){
 // On the unordered pairs of distinct roots, use s=x+y first, as in
 // the quotient solver. The kth trace with weight (xy)^j is half the
 // ordered trace after removing the diagonal, where s=2x. If s does
-// not separate all pairs, the original two-variable solver must choose
-// its own separator. The caller still checks the quadratic modulo f.
+// does not separate all pairs, return null only for a proven collision.
+// An inconclusive budget guard must not change the separator order.
 export function pairSumProjection(f:Poly){
   const d=f.length-1,n=d*(d-1)/2;
   if(n<2||2*n>mathLimits.extendedMixedTowerDegreeLimit||compare(f[d],one)||
-    !small(f,BigInt(Math.min(64,Math.floor(4096/(n+1)))))||stride(f)%2===0)return;
+    !small(f,BigInt(Math.min(64,Math.floor(4096/(n+1))))))return;
+  if(stride(f)%2===0)return null;
   let denominator=1n;
   for(const [,b] of f)denominator=denominator/gcd(denominator,b)*b;
   if(denominator>=1n<<BigInt(Math.floor(4096/(n+1))))return;
@@ -255,10 +271,30 @@ export function pairSumProjection(f:Poly){
   const p=fromSums(Array.from({length:n+1},(_,k)=>trace(k,false)));
   if(!small(p,BigInt(Math.min(768,Math.floor(8192*stride(p)/n)))))return;
   const derivative=p.slice(1).map((q,k)=>times(q,integer(k+1)));
-  if(common(p,derivative).length!==1)return;
+  if(common(p,derivative).length!==1)return null;
   const v=interpolator(p)(Array.from({length:n},(_,k)=>trace(k,true)));
   if(!small(v,4095n))return;
   return {f:p,coords:[v,[zero,one]]};
+}
+
+// On unordered pairs w=xy, the mixed trace of (x+y)w^j is
+// P_(j+1) P_j - P_(2j+1). A repeated product is the only reason
+// to try a different chart; preserve that distinction for the caller.
+export function pairProductTraces(f:Poly){
+  const d=f.length-1,n=d*(d-1)/2;
+  if(n<2||2*n>mathLimits.extendedMixedTowerDegreeLimit||compare(f[d],one)||
+    !small(f,BigInt(Math.min(64,Math.floor(2048/(n+1))))))return;
+  let denominator=1n;
+  for(const [,b] of f)denominator=denominator/gcd(denominator,b)*b;
+  if(denominator>=1n<<BigInt(Math.floor(2048/(n+1))))return;
+  const powers=sums(f,2*n);
+  const p=fromSums(Array.from({length:n+1},(_,k)=>
+    times(difference(times(powers[k],powers[k]),powers[2*k]),[1n,2n])));
+  if(!small(p,BigInt(Math.min(768,Math.floor(8192*stride(p)/n)))))return;
+  if(common(p,p.slice(1).map((q,i)=>times(q,integer(i+1)))).length!==1)return null;
+  const sum=interpolator(p)(Array.from({length:n},(_,k)=>
+    difference(times(powers[k],powers[k+1]),powers[2*k+1])));
+  if(small(sum,4095n))return {f:p,coords:[[zero,one],sum]};
 }
 
 // The k-th Newton sum of all products is the product of the two k-th
@@ -284,6 +320,9 @@ function witness(a:Generator,b:Generator,{x,y,kind}:Separation){
   if(primitive.length!==2||primitive[0][0]||compare(primitive[1],one)||!small(left,2048n)||!small(right,2048n)||
     !verifies({f,interval},left,a)||!verifies({f,interval},right,b))
     throw new Error('无法分离或认证所选嵌入');
+  return encodeWitness(f,interval,left,right);
+}
+function encodeWitness(f:Poly,interval:Interval,left:Poly,right:Poly){
   const prefix='alg(extended;'+f.map(encode).join()+';'+interval.map(encode).join(';')+';';
   const code=(p:Poly)=>{
     const s=encodeSelected(prefix,p,true);
@@ -314,6 +353,12 @@ export function joinSelectedWitness(a:ExtendedRoot,b:ExtendedRoot){
       return {...result,relation:{kind:chart.kind,left:label(chart.x),right:label(chart.y)}};
     }catch{/* A failed chart does not exclude the next separating element. */}
   }
+  const pair=ratioPair(a,b,verifies);
+  if(pair){
+    const {f,interval,maps:[left,right],sign}=pair;
+    return {...encodeWitness(f,interval,left,right),
+      relation:{kind:'ratio' as const,left:['1','0'] as const,right:[encode(sign),'0'] as const}};
+  }
   throw new Error('预算内未找到可认证的分离生成元');
 }
 
@@ -338,19 +383,31 @@ function conjugateProjection(main:Generator,child:Generator,p:Poly,q:Poly){
 function projection(main:Generator,child:Generator){
   const n=main.f.length-1,d=child.f.length-1;
   if(n<=d||n%d||n>limit||!small(main.f,768n)||!small(child.f,768n))return;
+  if(d===1)return [negate(child.f[0])];
+  const ratio=ratioProjection(main,child,verifies)??shifted.projection(main,child);
+  if(ratio)return ratio;
   const p=sums(main.f,n),q=sums(child.f,n);
   if(n===d*(d-1)){
     const image=conjugateProjection(main,child,p,q);
     if(image)return image;
   }
   for(let w=1;w<=6;w++){
-    const a=weighted(q,w),b=[integer(n/d)];
-    for(let k=1;k<n;k++){
+    const a=weighted(q,w),m=n/d,b=[integer(m)];
+    // The first m moments determine a monic degree-m companion. Its
+    // remaining moments must agree one by one with the mixed traces.
+    for(let k=1;k<=m;k++){
       b.push(zero);
       b[k]=times(difference(p[k],moment(a,b,k)),fraction(1n,BigInt(d)));
     }
-    const companion=fromSums(b.slice(0,n/d+1));
-    if(sums(companion,n-1).some((v,k)=>compare(v,b[k]))){
+    const companion=fromSums(b);
+    let match=true;
+    for(let k=m+1;k<n;k++){
+      let v=zero;
+      for(let j=1;j<=m;j++)v=difference(v,times(companion[m-j],b[k-j]));
+      b.push(v);
+      if(compare(moment(a,b,k),p[k])){match=false;break;}
+    }
+    if(!match){
       const image=relativeProjection(main,child,p,companion,w);
       if(image)return image;
       continue;
@@ -567,7 +624,10 @@ function separate(a:Generator,b:Generator,n:number,relative?:Poly[],distinct=fal
     const [lo,hi]=a.interval.map((t,i)=>plus(t,times(integer(w),b.interval[i])));
     let interval:Interval;
     try{interval=selectedInterval(f,lo,hi);}catch{continue;}
-    const left=interpolate({f,interval},Array.from({length:n},(_,k)=>trace(k,1)));
+    const moments=Array.from({length:n},(_,k)=>trace(k,1));
+    const component=selectedComponent(a,b,{f,interval},moments,w,verifies);
+    if(component)return component;
+    const left=interpolate({f,interval},moments);
     const right=scale(add([zero,one],left.map(negate)),fraction(1n,BigInt(w)));
     if(small(left,2048n)&&small(right,2048n)&&verifies({f,interval},left,a)&&verifies({f,interval},right,b))
       return {f,interval,maps:[left,right]};
@@ -626,12 +686,50 @@ function hiddenProjection(main:Generator,child:Generator){
     }
   }
 }
+// H(P(X))=f(X) gives an m-dimensional basis U=P(X). For an isomorphism
+// y=sum c_i U^i, m*y-Tr(y)=sum_{i>0} c_i (m*U^i-Tr(U^i)). This removes
+// the potentially very tall constant from the search. Recover it exactly
+// from the original trace, and verify the entire map in Q[X]/f.
+function traceImage(main:Generator,child:Generator){
+  const n=main.f.length-1,m=child.f.length-1;
+  if(m<2||m>20||n>64||n*m<=limit||n%m||!small(main.f,256n)||!small(child.f,256n)||
+    incompatibleImage(main.f,child.f))return;
+  const basis=n===m?{p:[zero,one],h:main.f}:decomposition(main.f,m);
+  if(!basis||basis.h.length!==m+1)return;
+  const {p,h}=basis,unit=1n<<192n;
+  const sample=(g:Generator)=>powerBounds(g.f,g.interval,192n)[1][0];
+  const fixed=([a,d]:Q)=>a*unit/d;
+  const x=sample(main);
+  if(x>16n*unit||x< -16n*unit)return;
+  const u=p.reduceRight((v,c)=>v*x/unit+fixed(c),0n);
+  if(!u||u>16n*unit||u< -16n*unit)return;
+  const traces=sums(h,m-1),target=negate(child.f[m-1]),values:bigint[]=[];
+  if(!small(traces,512n))return;
+  for(let i=1,t=u;i<m;i++,t=t*u/unit)values.push(BigInt(m)*t-fixed(traces[i]));
+  values.push(BigInt(m)*sample(child)-fixed(target));
+  if(values.some(v=>v>=unit<<28n||v<=-(unit<<28n)))return;
+  const row=relationRow(values,Math.min(3072,Math.floor(800000/(m*m))));
+  if(!row?.[m-1])return;
+  let c=target,map:Poly=[];
+  for(let i=m-1;i>0;i--){
+    const a=fraction(row[i-1],-row[m-1]);
+    c=difference(c,times(a,traces[i]));
+    map=extensionProduct(add(map,[a]),p);
+    if(!small(map,512n))return;
+  }
+  map=add(map,[divide(c,integer(m))]);
+  if(small(map,BigInt(Math.floor(8192/m)))&&verifies(main,map,child))return map;
+}
 function fractional(main:Generator,child:Generator){
   const n=main.f.length-1,m=child.f.length-1;
   if(n<4||m<2||n%m||m*n>4096||!small(main.f,256n)||!small(child.f,256n))return;
   return rationalImage(main.f,child.f,main.interval,child.interval,p=>
-    small(p,BigInt(Math.floor(8192/m)))&&verifies(main,p,child));
+    small(p,BigInt(Math.floor(8192/m)))&&verifies(main,p,child))??(n===m?traceImage(main,child):undefined);
 }
+const intersection=intersectionMethods({small,exactRoot,sums,fromSums,interpolate,verifies});
+export const reciprocalValues=intersection.coordinates;
+const shifted=shiftedProducts({small,sums,fromSums,interpolator,verifies});
+const radicalPair=radicalSums({small,sums,fromSums,interpolator,verifies});
 function joinedPair(a:Generator,b:Generator){
   const variable=[zero,one];
   const same=a.f.length===b.f.length&&a.f.every((c,i)=>!compare(c,b.f[i]));
@@ -639,11 +737,15 @@ function joinedPair(a:Generator,b:Generator){
     return {...a,maps:[variable,variable]};
   const common=powerPair(a,b);
   if(common)return common;
-  const left=powerImage(b,a)??sparseImage(b,a)??projection(b,a)??hiddenProjection(b,a);
+  try{
+    const pair=radicalPair(a,b);
+    if(pair)return pair;
+  }catch{/* An unproved presentation leaves the original join available. */}
+  const left=powerImage(b,a)??componentProjection(b,a,verifies,sums,fromSums)??intersection.projection(b,a)??sparseImage(b,a)??(b.f.length>a.f.length?traceImage(b,a):undefined)??projection(b,a)??hiddenProjection(b,a);
   if(left)return {...b,maps:[left,variable]};
-  const right=powerImage(a,b)??sparseImage(a,b)??projection(a,b)??hiddenProjection(a,b);
+  const right=powerImage(a,b)??componentProjection(a,b,verifies,sums,fromSums)??intersection.projection(a,b)??sparseImage(a,b)??(a.f.length>b.f.length?traceImage(a,b):undefined)??projection(a,b)??hiddenProjection(a,b);
   if(right)return {...a,maps:[variable,right]};
-  const shared=sharedPair(a,b);
+  const shared=intersection.pair(a,b)??sharedPair(a,b);
   if(shared)return shared;
   if(!same&&!(binomial(a)&&binomial(b))){
     const x=fractional(b,a);
@@ -651,10 +753,18 @@ function joinedPair(a:Generator,b:Generator){
     const y=fractional(a,b);
     if(y)return {...a,maps:[variable,y]};
   }
+  const fibres=fibrePair(a,b,verifies,separate)??localPair(a,b,extendedSign);
+  if(fibres)return fibres;
   const n=(a.f.length-1)*(b.f.length-1-Number(same));
   if(n>limit||!small(a.f,256n)||!small(b.f,256n))throw new Error('系数合域超出次数或位长预算');
-  const result=separate(a,b,n,undefined,same);
+  const result=(!same?shifted.pair(a,b):undefined)??separate(a,b,n,undefined,same);
   if(result)return result;
+  if(n>128||diagonalSign(a.f,b.f)){
+    const pair=ratioPair(a,b,verifies,true);
+    if(pair)return selectedRatioComponent(a,b,pair,verifies);
+    const swapped=ratioPair(b,a,verifies,true);
+    if(swapped)return selectedRatioComponent(a,b,{...swapped,maps:[swapped.maps[1],swapped.maps[0]]},verifies);
+  }
   throw new Error('无法认证代数系数的共同实嵌入');
 }
 

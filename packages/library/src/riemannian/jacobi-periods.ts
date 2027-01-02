@@ -1,10 +1,11 @@
-import {compare,encode} from '../roots.ts';
-import {fraction,type Rational as Q} from '../polynomial.ts';
+import {compare,divide,encode,integerRoot,negate,one,quadraticIntervals} from '../roots.ts';
+import {fraction,plus,times,type Rational as Q} from '../polynomial.ts';
+import {rationalWords,units} from '../numeric/binary-source.ts';
+import {dd,ddSub,type DD} from '../numeric/dd.ts';
 
 // Machin's identity. Each integer division truncates by less than one
 // unit. The omitted alternating tail is bounded by its first term.
-const scale=1n<<256n;
-function atan(n:bigint){
+function atan(n:bigint,scale:bigint){
   let sum=0n,p=n;
   for(let k=0n;;k++){
     const a=scale/(p*(2n*k+1n));
@@ -13,37 +14,109 @@ function atan(n:bigint){
     p*=n*n;
   }
 }
-const a=atan(5n),b=atan(239n),pi=16n*a.sum-4n*b.sum,error=16n*a.error+4n*b.error;
-function root(n:bigint){
-  if(n===0n)return 0n;
-  let x=1n<<BigInt(Math.ceil(n.toString(2).length/2));
-  for(;;){
-    const next=(x+n/x)/2n;
-    if(x<=next)return x;
-    x=next;
-  }
+const bounds=new Map<bigint,{scale:bigint;lo:bigint;hi:bigint}>();
+function piBounds(bits:bigint){
+  const previous=bounds.get(bits);
+  if(previous)return previous;
+  const scale=1n<<bits,a=atan(5n,scale),b=atan(239n,scale);
+  const pi=16n*a.sum-4n*b.sum,error=16n*a.error+4n*b.error;
+  const result={scale,lo:pi-error,hi:pi+error};
+  bounds.set(bits,result);
+  return result;
 }
-const approx=([n,d]:Q)=>Number(n)/Number(d);
 
 export type SeparateTimes={distinctCount:2;rationalIntervals:{left:string;right:string}[]};
+type Spectrum={trace:Q;determinant:Q;slope:Q};
+type Split={times:SeparateTimes;ddCollapsed:boolean};
+function transform(t:Q,beta:Q){
+  const d=plus(one,times(t,beta));
+  if(d[0]>0n)return divide(t,d);
+}
 
-// This bracket already has certified total count two. Independently
-// locate one zero of each sine mode, even if the DD times coincide.
-export function periodWitness(slow:Q,fast:Q,left:Q,right:Q):'commensurate'|SeparateTimes|undefined{
-  function locate(q:Q){
-    // A rounded index only proposes a candidate. Accept it solely by
-    // exact comparisons against both endpoints of the proved bracket.
-    const k=Math.round(.5*(approx(left)+approx(right))*Math.sqrt(approx(q))/Math.PI);
-    if(!Number.isSafeInteger(k)||k<1)return;
-    const m=BigInt(k)**2n*q[1],at=(p:bigint)=>root(m*p*p/q[0]);
-    const lo=fraction(at(pi-error),scale),hi=fraction(at(pi+error)+1n,scale);
-    if(compare(left,lo)<0n&&compare(hi,right)<0n)return {lo,hi,square:fraction(m,q[0])};
+type Root={lo:Q;hi:Q;square?:Q;multiple?:boolean};
+// On a certified invariant subspace, count ALL positive half periods
+// in the window. Equal lower and upper integer parts prove the index
+// of both endpoints. A nonzero endpoint is strictly inside these bounds
+// since both directed bounds of pi are strict.
+function periods({trace,determinant,slope}:Spectrum,left:Q,right:Q){
+  const [a,b]=trace,[c,d]=determinant;
+  if(a<=0n||c<=0n||a*a*d<=4n*c*b*b||left[0]<0n||compare(left,right)>0n)return;
+  // Positive affine factor on [0,right] ensures an increasing time
+  // change with no intervening pole. Its inverse has opposite slope.
+  const start=transform(left,slope),stop=transform(right,slope);
+  if(!start||!stop)return;
+  const inverse=negate(slope);
+  precision:for(const bits of [256n,512n,1024n,2048n]){
+    // Use the exact characteristic polynomial. Enclose both eigenvalues,
+    // even when its discriminant is not a square in the rationals.
+    const modes=quadraticIntervals([b*c,-a*d,b*d],bits),pi=piBounds(bits);
+    const roots:Root[]=[];
+    for(const [low,high] of modes){
+      if(low[0]<=0n)continue precision;
+      function index([u,v]:Q){
+        const scaled=(u*pi.scale)**2n;
+        const lo=integerRoot(scaled*low[0]/((v*pi.hi)**2n*low[1]));
+        const hi=integerRoot(scaled*high[0]/((v*pi.lo)**2n*high[1]));
+        if(lo===hi)return lo;
+      }
+      const first=index(start),last=index(stop);
+      if(first===undefined||last===undefined)continue precision;
+      if(last-first>128n)return;
+      for(let k=first+1n;k<=last;k++){
+        const at=(p:bigint,[n,d]:Q)=>integerRoot((k*p)**2n*d/n);
+        const lower=fraction(at(pi.lo,high),pi.scale),upper=fraction(at(pi.hi,low)+1n,pi.scale);
+        if(compare(start,lower)>=0n||compare(upper,stop)>=0n)continue precision;
+        const lo=transform(lower,inverse),hi=transform(upper,inverse);
+        if(!lo||!hi)continue precision;
+        roots.push({lo,hi,square:compare(low,high)===0n?divide(fraction(k*k),low):undefined});
+      }
+    }
+    roots.sort((x,y)=>compare(x.lo,y.lo)<0n?-1:compare(x.lo,y.lo)>0n?1:0);
+    const separated:Root[]=[];
+    for(const y of roots){
+      const x=separated.at(-1);
+      if(!x||compare(x.hi,y.lo)<0n)separated.push(y);
+      else if(x.square&&y.square&&compare(x.square,y.square)===0n)x.multiple=true;
+      else continue precision;
+    }
+    return separated;
   }
-  const x=locate(slow),y=locate(fast);
-  if(!x||!y)return;
-  const order=compare(x.square,y.square);
-  if(!order)return 'commensurate';
-  const pair=order<0n?[x,y]:[y,x];
-  if(compare(pair[0].hi,pair[1].lo)<0n)return {distinctCount:2,
-    rationalIntervals:pair.map(t=>({left:encode(t.lo),right:encode(t.hi)}))};
+}
+
+const interval=(t:Root)=>({left:encode(t.lo),right:encode(t.hi)});
+export function periodWitness(spectrum:Spectrum,left:Q,right:Q):'commensurate'|Split|undefined{
+  const pair=periods(spectrum,left,right);
+  if(pair?.length===1&&pair[0].multiple)return 'commensurate';
+  if(pair?.length!==2||pair.some(x=>x.multiple))return;
+  // Only skip the DD search if the *outer* endpoints round to the
+  // same high word and the same residual word, both monotone here.
+  const first=rationalWords(...pair[0].lo,true),last=rationalWords(...pair[1].hi,true);
+  const times:SeparateTimes={distinctCount:2,rationalIntervals:pair.map(interval)};
+  return {times,ddCollapsed:first.hi===last.hi&&first.lo===last.lo};
+}
+
+const rational=(x:DD)=>fraction(units(x.hi)+units(x.lo),1n<<1074n);
+function outward(x:Q,sign:number){
+  const {hi,lo}=rationalWords(...x,true);
+  const delta=2**Math.max(-1074,Math.floor(Math.log2(Math.abs(lo)))-51);
+  const y=dd(hi,lo+sign*delta);
+  if(BigInt(sign)*compare(rational(y),x)>0n)return y;
+}
+
+// An unresolved numerical pivot can occur inside a window far narrower
+// than the default target. Retain the exact intervals alongside DD bounds.
+export function periodWindow(spectrum:Spectrum,a:DD,b:DD){
+  const roots=periods(spectrum,rational(a),rational(b));
+  if(!roots)return;
+  const output:{left:DD;right:DD;multiplicity:1|2;proof:'spectral'|'commensurate';
+    rationalIntervals:ReturnType<typeof interval>[]}[]=[];
+  for(const z of roots){
+    let left=outward(z.lo,-1),right=outward(z.hi,1);
+    if(!left||!right)return;
+    if(ddSub(left,a).hi<0)left=a;
+    if(ddSub(right,b).hi>0)right=b;
+    if(ddSub(right,left).hi<=0||output.length&&ddSub(left,output.at(-1)!.right).hi<=0)return;
+    output.push({left,right,multiplicity:z.multiple?2:1,proof:z.multiple?'commensurate':'spectral',rationalIntervals:[interval(z)]});
+  }
+  return output;
 }
