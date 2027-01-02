@@ -1,4 +1,4 @@
-Regulus v0.2.0 - Third-party notices
+Regulus v0.2.1 - Third-party notices
 
 --------------
 
