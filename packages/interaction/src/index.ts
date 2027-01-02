@@ -1,6 +1,12 @@
-import { OrthographicCamera, Plane, Raycaster, Vector2, Vector3 } from 'three/webgpu';
+import { OrthographicCamera, Plane, Raycaster, Vector2, Vector3, WebGLCoordinateSystem } from 'three/webgpu';
 import type { Camera, Ray } from 'three/webgpu';
 import type { DisplayPoint, DisplayVector3, DragMode } from '@projective3d/contracts';
+
+// The visible near depth is -1 in WebGL but 0 in WebGPU. Keep pointer
+// capture and the viewport's depth picking on the same convention.
+export function visibleDepth(z:number,camera:Camera){
+  return z>=(camera.coordinateSystem===WebGLCoordinateSystem?-1:0)&&z<=1;
+}
 
 // Three starts an orthographic ray in the camera plane. The visible slab can
 // extend behind it, so picking and construction start at the actual near face.
@@ -93,12 +99,13 @@ export function attachPointInteraction(options: PointInteractionOptions): () => 
   }
   function pick(event: PointerEvent,near:string[]): DisplayPoint | undefined {
     const rect = canvas.getBoundingClientRect();
-    camera().updateMatrixWorld();
+    const eye=camera();
+    eye.updateMatrixWorld();
     let best: DisplayPoint | undefined;
     let distance = pointPickRadiusPx ** 2;
     for (const point of options.points()) {
-      projected.set(...point.position).project(camera());
-      if (projected.z < -1 || projected.z > 1) continue;
+      projected.set(...point.position).project(eye);
+      if (!visibleDepth(projected.z,eye)) continue;
       const dx = event.clientX - rect.left - (projected.x + 1) * rect.width / 2;
       const dy = event.clientY - rect.top - (1 - projected.y) * rect.height / 2;
       if(dx*dx+dy*dy < 144)near.push(point.id);
@@ -140,7 +147,7 @@ export function attachPointInteraction(options: PointInteractionOptions): () => 
         const radius=Math.max(rect.width,rect.height)*(eye instanceof OrthographicCamera?1:-pointInView.z)/scale;
         const pick=options.apexDrag?.(point,p=>{
           projected.set(...p).project(eye);
-          if(!Number.isFinite(projected.x+projected.y)||projected.z< -1||projected.z>1)return;
+          if(!Number.isFinite(projected.x+projected.y)||!visibleDepth(projected.z,eye))return;
           return [projected.x*rect.width/2,projected.y*rect.height/2];
         },radius);
         // ray() updates ndc with the offset-corrected pointer before each pick.
